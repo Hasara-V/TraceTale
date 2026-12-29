@@ -1,4 +1,7 @@
 # TraceTale
+
+> Work in progress: the workspace, data profile and Python sandbox work today. The AI agents are being built next.
+
 AI data analyst for Windows. Agents clean your data, answer business questions with charts and summaries, and flag risks. Every number traces back to its query. Built with Python, LangGraph, DuckDB, Electron and React.
 
 ## Datasets
