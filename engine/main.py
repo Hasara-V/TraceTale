@@ -108,7 +108,10 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"READY {port}", flush=True)
     log.info("listening on %s:%d", HOST, port)
-    server.run(sockets=[sock])
+    try:
+        server.run(sockets=[sock])
+    finally:
+        app.state.workspace.close()  # session copies are deleted; original files were never touched
     return 0
 
 

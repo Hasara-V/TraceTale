@@ -17,10 +17,15 @@ from engine.main import bind_free_port, parent_alive
 REPO = Path(__file__).resolve().parent.parent
 
 
-def start_engine(parent_pid):
+def start_engine(parent_pid, local_appdata=None):
+    import os
+    import tempfile
+
+    # Session databases go to a temporary folder, not the real %LOCALAPPDATA%.
+    env = {**os.environ, "LOCALAPPDATA": str(local_appdata or tempfile.mkdtemp(prefix="tt-engine-"))}
     proc = subprocess.Popen(
         [sys.executable, "-m", "engine.main", "--parent-pid", str(parent_pid)],
-        cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
     )
     token = secrets.token_urlsafe(32)
     proc.stdin.write(token + "\n")
@@ -113,3 +118,79 @@ def test_sdk_request_lines_are_not_logged():
         sys.stdin = old
     assert logging.getLogger("httpx2").getEffectiveLevel() >= logging.WARNING
     assert logging.getLogger("google_genai.models").getEffectiveLevel() >= logging.WARNING
+
+
+GEO = REPO / "data" / "olist" / "olist_geolocation_dataset.csv"
+
+
+def wait_job(port, token, job_id, seconds=120):
+    h = {"Authorization": f"Bearer {token}"}
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        job = httpx.get(f"http://127.0.0.1:{port}/jobs/{job_id}", headers=h).json()
+        if job["state"] != "running":
+            return job
+        time.sleep(0.1)
+    pytest.fail("job did not finish")
+
+
+@pytest.mark.skipif(not GEO.exists(), reason="Olist not downloaded")
+def test_engine_stays_responsive_while_profiling_a_million_rows():
+    import os
+
+    proc, token, port = start_engine(os.getpid())
+    h = {"Authorization": f"Bearer {token}"}
+    base = f"http://127.0.0.1:{port}"
+    try:
+        job = httpx.post(f"{base}/workspace/files", json={"paths": [str(GEO)]}, headers=h).json()["job"]
+        loaded = wait_job(port, token, job["id"])
+        table = loaded["result"]["tables"][0]
+        assert table["rows"] == 1_000_163
+        prof = httpx.post(f"{base}/tables/{table['id']}/profile", headers=h).json()["job"]
+        worst, checks = 0.0, 0
+        # One kept-open connection, like Electron. (A new httpx client per request costs ~130 ms by itself.)
+        with httpx.Client(headers=h) as c:
+            while c.get(f"{base}/jobs/{prof['id']}").json()["state"] == "running":
+                t = time.perf_counter()
+                assert c.get(f"{base}/health").status_code == 200
+                worst = max(worst, time.perf_counter() - t)
+                checks += 1
+                time.sleep(0.05)
+        print(f"\n    slowest /health during profiling: {worst * 1000:.0f} ms over {checks} checks")
+        assert checks > 10
+        assert worst < 0.1
+        assert wait_job(port, token, prof["id"])["state"] == "done"
+    finally:
+        proc.stdin.close()
+        wait_exit(proc)
+
+
+@pytest.mark.skipif(not GEO.exists(), reason="Olist not downloaded")
+def test_stop_button_cancels_a_running_job():
+    import os
+
+    proc, token, port = start_engine(os.getpid())
+    h = {"Authorization": f"Bearer {token}"}
+    base = f"http://127.0.0.1:{port}"
+    try:
+        job = httpx.post(f"{base}/workspace/files", json={"paths": [str(GEO)]}, headers=h).json()["job"]
+        table = wait_job(port, token, job["id"])["result"]["tables"][0]
+        prof = httpx.post(f"{base}/tables/{table['id']}/profile", headers=h).json()["job"]
+        time.sleep(0.3)
+        assert httpx.post(f"{base}/jobs/{prof['id']}/cancel", headers=h).json()["cancelled"] is True
+        assert wait_job(port, token, prof["id"], 10)["state"] == "cancelled"
+        assert httpx.get(f"{base}/health", headers=h).status_code == 200
+    finally:
+        proc.stdin.close()
+        wait_exit(proc)
+
+
+def test_session_database_is_deleted_when_engine_stops(tmp_path):
+    import os
+
+    proc, token, port = start_engine(os.getpid(), local_appdata=tmp_path)
+    sessions = tmp_path / "TraceTale" / "sessions"
+    assert list(sessions.glob("session-*.duckdb"))
+    proc.stdin.close()
+    assert wait_exit(proc) == 0
+    assert not list(sessions.glob("session-*"))

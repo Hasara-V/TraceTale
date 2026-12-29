@@ -1,15 +1,20 @@
-import { app, BrowserWindow, ipcMain, IpcMainInvokeEvent, shell } from 'electron'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { app, BrowserWindow, dialog, ipcMain, IpcMainInvokeEvent, shell } from 'electron'
+import { appendFileSync, mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { Engine, engineCommand, EngineStatus } from './engine'
-import { resolveRoute } from './routes'
+import { ALLOWED_FILE_EXTENSIONS, allowedFile, resolveRoute } from './routes'
+import { registerSandboxScheme, Sandbox, SandboxRun } from './sandbox'
+
+registerSandboxScheme() // must happen before 'ready'
 
 const DEV_URL = process.env['ELECTRON_RENDERER_URL']
 const RENDERER_FILE = path.join(__dirname, '../renderer/index.html')
 
 let win: BrowserWindow | null = null
 let engine: Engine | null = null
+let sandbox: Sandbox | null = null
 let quitting = false
+let engineStopped = false
 
 const logDir = path.join(app.getPath('userData'), 'logs')
 function log(line: string): void {
@@ -37,10 +42,10 @@ function fromOurPage(event: IpcMainInvokeEvent): boolean {
 
 function createWindow(): void {
   win = new BrowserWindow({
-    width: 960,
-    height: 640,
-    minWidth: 640,
-    minHeight: 420,
+    width: 1280,
+    height: 800,
+    minWidth: 900,
+    minHeight: 560,
     title: 'TraceTale',
     backgroundColor: '#f6f7f9',
     show: false,
@@ -55,6 +60,11 @@ function createWindow(): void {
     }
   })
   win.once('ready-to-show', () => win?.show())
+  // The hidden sandbox window also counts as a window, so quit when the main one closes.
+  win.on('closed', () => {
+    win = null
+    app.quit()
+  })
 
   // No new windows, no navigation away from the app. External links open in the browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -66,6 +76,44 @@ function createWindow(): void {
 
   if (DEV_URL) void win.loadURL(DEV_URL)
   else void win.loadFile(RENDERER_FILE)
+}
+
+// Adding files: paths come from the file dialog (main process) or from a drop
+// (the preload reads the dropped file's path). Each one is checked here first.
+async function addFiles(paths: unknown[]): Promise<unknown> {
+  const good: string[] = []
+  const rejected: string[] = []
+  for (const p of paths.slice(0, 50)) {
+    let isFile = false
+    try {
+      isFile = typeof p === 'string' && statSync(p).isFile()
+    } catch {
+      isFile = false
+    }
+    if (allowedFile(p) && isFile) good.push(p)
+    else rejected.push(typeof p === 'string' ? path.basename(p) : 'unknown item')
+  }
+  const errors = rejected.map((n) => `${n}: not a CSV, Excel, Parquet or SQLite file.`)
+  if (!good.length || !engine) return { ok: false, errors }
+  const res = await engine.request({ method: 'POST', path: '/workspace/files', timeoutMs: 10_000 }, { paths: good })
+  return { ok: res.ok, errors, ...(res.body as object) }
+}
+
+// Test-only hooks for app/scripts/sandbox_tests.mjs. Reachable from the main
+// process only (never from a web page), and only when TRACETALE_TEST=1 is set.
+function exposeTestHooks(): void {
+  log('main: test hooks enabled (TRACETALE_TEST=1)')
+  const hooks = {
+    sandboxRun: (job: SandboxRun) => sandbox!.run(job),
+    sandboxBlocked: () => [...sandbox!.blocked],
+    enginePort: () => engine!.listeningPort,
+    addFiles: (paths: string[]) => addFiles(paths),
+    engineGet: async (p: string) => (await engine!.request({ method: 'GET', path: p, timeoutMs: 30_000 })).body,
+    tableBytes: async (tableId: string) => (await engine!.requestBytes('GET', `/tables/${tableId}/arrow`)).bytes,
+    checkOutput: async (tableId: string, bytes: ArrayBuffer) =>
+      (await engine!.requestBytes('POST', `/tables/${tableId}/sandbox-output`, bytes)).json
+  }
+  Object.assign(globalThis, { __tt: hooks })
 }
 
 function killEngineNow(): void {
@@ -83,11 +131,27 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   ipcMain.handle('engine:status', (event) => (fromOurPage(event) ? engine?.status : null))
-  ipcMain.handle('engine:request', async (event, name: unknown) => {
+  ipcMain.handle('engine:request', async (event, name: unknown, params: unknown) => {
     if (!fromOurPage(event)) return { ok: false, message: 'Request refused.' }
-    const route = resolveRoute(name)
+    const route = resolveRoute(name, params)
     if (!route || !engine) return { ok: false, message: 'Unknown request.' }
     return (await engine.request(route)).body
+  })
+
+  ipcMain.handle('workspace:pick-files', async (event) => {
+    if (!fromOurPage(event) || !win || !engine) return { ok: false, errors: ['Request refused.'] }
+    const picked = await dialog.showOpenDialog(win, {
+      title: 'Add files to the workspace',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Data files', extensions: [...ALLOWED_FILE_EXTENSIONS] }]
+    })
+    if (picked.canceled || !picked.filePaths.length) return { ok: true, cancelled: true }
+    return addFiles(picked.filePaths)
+  })
+
+  ipcMain.handle('workspace:add-paths', async (event, paths: unknown) => {
+    if (!fromOurPage(event) || !engine || !Array.isArray(paths)) return { ok: false, errors: ['Request refused.'] }
+    return addFiles(paths)
   })
 
   app.whenReady().then(() => {
@@ -95,18 +159,28 @@ if (!app.requestSingleInstanceLock()) {
     createWindow()
     engine = new Engine(engineCommand(app.isPackaged, app.getAppPath(), process.resourcesPath), sendStatus, log)
     void engine.start()
+    const sandboxRoot = app.isPackaged
+      ? path.join(process.resourcesPath, 'sandbox')
+      : path.join(app.getAppPath(), 'sandbox')
+    sandbox = new Sandbox(sandboxRoot, path.join(__dirname, '../preload/sandbox.js'), log)
+    if (process.env['TRACETALE_TEST'] === '1') exposeTestHooks()
   })
 
   app.on('window-all-closed', () => app.quit())
 
+  // Quit can be requested several times (window closed, all windows closed).
+  // Every request waits until the engine has really stopped; only then does the app exit.
   app.on('before-quit', (e) => {
-    if (quitting || !engine) return
+    sandbox?.dispose()
+    if (engineStopped || !engine) return
     e.preventDefault()
+    if (quitting) return // already stopping; this request waits for the same stop
     quitting = true
     engine
       .stop()
       .catch((err: Error) => log(`main: error while stopping engine: ${err.message}`))
       .finally(() => {
+        engineStopped = true
         log('main: engine stopped, quitting')
         app.quit()
       })

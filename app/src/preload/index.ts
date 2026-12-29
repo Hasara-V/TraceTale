@@ -1,22 +1,38 @@
 // The small bridge between the window and the main process.
-// The window can ask for engine status and for named, allow-listed engine calls.
-// It never receives the token, the port or the API key.
+// The window can ask for engine status, named allow-listed engine calls and
+// adding files. It never receives the token, the port or the API key.
 
-import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, IpcRendererEvent, webUtils } from 'electron'
 
 export interface EngineStatus {
   state: 'starting' | 'connected' | 'stopped'
   message: string
 }
 
+export type EngineRequestName =
+  | 'health'
+  | 'llmTest'
+  | 'workspace'
+  | 'tablePreview'
+  | 'tableProfile'
+  | 'tableRemove'
+  | 'joins'
+  | 'job'
+  | 'jobCancel'
+
 const api = {
   engineStatus: (): Promise<EngineStatus | null> => ipcRenderer.invoke('engine:status'),
-  engineRequest: (name: 'health' | 'llmTest'): Promise<unknown> => ipcRenderer.invoke('engine:request', name),
+  engineRequest: (name: EngineRequestName, params?: Record<string, string>): Promise<unknown> =>
+    ipcRenderer.invoke('engine:request', name, params ?? {}),
   onEngineStatus: (callback: (s: EngineStatus) => void): (() => void) => {
     const listener = (_e: IpcRendererEvent, s: EngineStatus): void => callback(s)
     ipcRenderer.on('engine:status', listener)
     return () => ipcRenderer.removeListener('engine:status', listener)
-  }
+  },
+  pickFiles: (): Promise<unknown> => ipcRenderer.invoke('workspace:pick-files'),
+  // Dropped files: only their paths go to the main process, which checks them before the engine reads them.
+  addDroppedFiles: (files: File[]): Promise<unknown> =>
+    ipcRenderer.invoke('workspace:add-paths', Array.from(files).map((f) => webUtils.getPathForFile(f)))
 }
 
 export type TraceTaleApi = typeof api

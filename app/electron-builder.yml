@@ -17,6 +17,14 @@ extraResources:
     filter:
       - "**/*"
       - "!**/.env*"
+  # The Python sandbox page and the offline Pyodide files (scripts/fetch_pyodide.mjs)
+  - from: sandbox
+    to: sandbox
+    filter:
+      - "index.html"
+      - "host.js"
+      - "worker.js"
+      - "pyodide/**/*"
 win:
   target:
     - target: nsis

@@ -1,0 +1,401 @@
+"""Data profile, calculated entirely by DuckDB queries.
+
+Each check stores the row ids (DuckDB rowid = position in the file) it flags
+in the __flags table, so every count in the profile can be traced back to
+exact rows and cells. Types are inferred for analysis only; stored values are
+never changed.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+import duckdb
+
+from engine.data.sources import quote_ident as q
+
+MISSING_TOKENS = ("na", "n/a", "null", "none", "nan", "-", "?", "missing")
+TYPE_SHARE = 0.95  # share of values that must parse for a type to be inferred
+EXAMPLES = 5
+FD_MAX_ROWS = 100_000  # functional-dependency checks use the first rows of big tables
+FD_MAX_COLUMNS = 30
+NEAR_MATCH_TOP = 300
+NEAR_MATCH_SIMILARITY = 0.93
+PATTERN_SHARE = 0.9
+PATTERN_MIN_DISTINCT = 20
+PATTERN_SHARE_DIGITS = 0.95  # whole-number columns vary in length more naturally
+CODE_NAME = re.compile(r"(zip|postal|postcode|cep|phone|fax|code|_id$|^id$|number|_no$)", re.IGNORECASE)
+
+
+@dataclass
+class Issue:
+    kind: str  # missing, placeholder_missing, outlier, duplicate_rows, duplicate_key, wrong_type,
+    # inconsistent_spelling, near_match, pattern, negative, dependency, date_order
+    column: str | None
+    count: int
+    share: float
+    detail: str
+    examples: list[Any] = field(default_factory=list)
+    related_column: str | None = None
+
+
+@dataclass
+class ColumnProfile:
+    name: str
+    stored_type: str
+    inferred_type: str  # number, integer, code, date, boolean, text, empty
+    rows: int
+    missing: int
+    distinct: int
+    stats: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class TableProfile:
+    table: str
+    rows: int
+    columns: list[ColumnProfile]
+    issues: list[Issue]
+    notes: list[str]
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _missing_expr(col: str) -> str:
+    v = f"CAST({q(col)} AS VARCHAR)"
+    tokens = ", ".join(f"'{t}'" for t in MISSING_TOKENS)
+    return f"({q(col)} IS NULL OR trim({v}) = '' OR lower(trim({v})) IN ({tokens}))"
+
+
+def _text(col: str) -> str:
+    return f"CAST({q(col)} AS VARCHAR)"
+
+
+class Profiler:
+    def __init__(self, con: duckdb.DuckDBPyConnection, table: str, check_cancel=lambda: None) -> None:
+        self.con = con
+        self.table = table
+        self.t = q(table)
+        self.check_cancel = check_cancel
+        self.issues: list[Issue] = []
+        self.notes: list[str] = []
+        self.rows = con.execute(f"SELECT count(*) FROM {self.t}").fetchone()[0]
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS __flags (tbl VARCHAR, kind VARCHAR, col VARCHAR, rid BIGINT)"
+        )
+        con.execute("DELETE FROM __flags WHERE tbl = ?", [table])
+
+    # ------------------------------------------------------------ helpers
+
+    def _one(self, sql: str, params=None):
+        return self.con.execute(sql, params or []).fetchone()
+
+    def _flag(self, kind: str, col: str | None, where: str, params: list | None = None) -> int:
+        """Store flagged rows and return how many were flagged."""
+        self.con.execute(
+            f"INSERT INTO __flags SELECT ?, ?, ?, rowid FROM {self.t} WHERE {where}",
+            [self.table, kind, col, *(params or [])],
+        )
+        return self._one(
+            "SELECT count(*) FROM __flags WHERE tbl=? AND kind=? AND col IS NOT DISTINCT FROM ?",
+            [self.table, kind, col],
+        )[0]
+
+    def _examples(self, col: str, kind: str) -> list[Any]:
+        rows = self.con.execute(
+            f"SELECT DISTINCT {_text(col)} FROM {self.t} WHERE rowid IN "
+            f"(SELECT rid FROM __flags WHERE tbl=? AND kind=? AND col=?) LIMIT {EXAMPLES}",
+            [self.table, kind, col],
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def _issue(self, kind, col, count, detail, examples=None, related=None) -> None:
+        if count > 0:
+            self.issues.append(Issue(kind, col, count, round(count / max(self.rows, 1), 6), detail,
+                                     examples if examples is not None else (self._examples(col, kind) if col else []),
+                                     related))
+
+    def _fixed_length_digits(self, col: str, present: int) -> bool:
+        """Digits that almost always have the same length (5 or more), like phone numbers: a code, not an amount."""
+        r = self._one(
+            f"""SELECT length(trim({_text(col)})) AS l, count(*) AS c FROM {self.t}
+                WHERE regexp_full_match(trim({_text(col)}), '[0-9]+') GROUP BY l ORDER BY c DESC LIMIT 1"""
+        )
+        return bool(r) and r[0] >= 5 and r[1] / present >= TYPE_SHARE
+
+    # ------------------------------------------------------------ per column
+
+    def infer(self, col: str, stored_type: str) -> ColumnProfile:
+        v = f"trim({_text(col)})"
+        miss = _missing_expr(col)
+        row = self._one(
+            f"""SELECT
+                count(*) FILTER (WHERE {miss}),
+                count(DISTINCT {q(col)}),
+                count(*) FILTER (WHERE NOT {miss}),
+                count(*) FILTER (WHERE NOT {miss} AND TRY_CAST({v} AS DOUBLE) IS NOT NULL),
+                count(*) FILTER (WHERE NOT {miss} AND regexp_full_match({v}, '[-+]?[0-9]+')),
+                count(*) FILTER (WHERE NOT {miss} AND regexp_full_match({v}, '0[0-9]+')),
+                count(*) FILTER (WHERE NOT {miss} AND TRY_CAST({v} AS TIMESTAMP) IS NOT NULL
+                                 AND TRY_CAST({v} AS DOUBLE) IS NULL),
+                count(*) FILTER (WHERE NOT {miss} AND lower({v}) IN ('true','false','yes','no'))
+            FROM {self.t}"""
+        )
+        missing, distinct, present, n_num, n_int, n_lead0, n_date, n_bool = row
+        if present == 0:
+            inferred = "empty"
+        elif stored_type not in ("VARCHAR",) and stored_type.startswith(("BIGINT", "INTEGER", "DOUBLE", "FLOAT", "DECIMAL", "SMALLINT", "TINYINT", "HUGEINT", "UBIGINT")):
+            inferred = "number"
+        elif stored_type.startswith(("DATE", "TIMESTAMP")):
+            inferred = "date"
+        elif n_int / present >= TYPE_SHARE and (n_lead0 > 0 or CODE_NAME.search(col) or self._fixed_length_digits(col, present)):
+            inferred = "code"  # an identifier made of digits (zip, phone, id): never treated as an amount
+        elif n_int / present >= TYPE_SHARE:
+            inferred = "integer"
+        elif n_num / present >= TYPE_SHARE:
+            inferred = "number"
+        elif n_date / present >= TYPE_SHARE:
+            inferred = "date"
+        elif n_bool / present >= TYPE_SHARE:
+            inferred = "boolean"
+        else:
+            inferred = "text"
+        cp = ColumnProfile(col, stored_type, inferred, self.rows, missing, distinct)
+        cp.stats["parse_share"] = {
+            "number": round(n_num / present, 4) if present else 0,
+            "date": round(n_date / present, 4) if present else 0,
+        }
+        return cp
+
+    def check_missing(self, cp: ColumnProfile) -> None:
+        col = cp.name
+        n_null = self._flag("missing", col, f"{q(col)} IS NULL OR trim({_text(col)}) = ''")
+        self._issue("missing", col, n_null, f"{n_null:,} empty cells", examples=[])
+        tokens = ", ".join(f"'{t}'" for t in MISSING_TOKENS)
+        n_tok = self._flag("placeholder_missing", col, f"lower(trim({_text(col)})) IN ({tokens})")
+        self._issue("placeholder_missing", col, n_tok, f"{n_tok:,} cells hold a placeholder such as 'NA' or '-'")
+
+    def check_wrong_type(self, cp: ColumnProfile) -> None:
+        col, v = cp.name, f"trim({_text(cp.name)})"
+        if cp.stored_type != "VARCHAR":
+            return
+        miss = _missing_expr(col)
+        if cp.inferred_type in ("integer", "number", "code"):
+            cond = f"NOT {miss} AND TRY_CAST({v} AS DOUBLE) IS NULL"
+            label = "numbers"
+        elif cp.inferred_type == "date":
+            cond = f"NOT {miss} AND TRY_CAST({v} AS TIMESTAMP) IS NULL"
+            label = "dates"
+        else:
+            return
+        n = self._flag("wrong_type", col, cond)
+        self._issue("wrong_type", col, n, f"{n:,} values are not {label}, unlike the rest of the column")
+
+    def check_numeric(self, cp: ColumnProfile) -> None:
+        if cp.inferred_type not in ("integer", "number"):
+            return
+        col = cp.name
+        x = f"TRY_CAST(trim({_text(col)}) AS DOUBLE)"
+        r = self._one(
+            f"""SELECT min({x}), max({x}), avg({x}), quantile_cont({x}, 0.25), median({x}),
+                       quantile_cont({x}, 0.75), count(*) FILTER (WHERE {x} < 0), count({x})
+                FROM {self.t}"""
+        )
+        mn, mx, mean, q1, med, q3, n_neg, n = r
+        if n == 0:
+            return
+        mad = self._one(f"SELECT median(abs({x} - ?)) FROM {self.t}", [med])[0] or 0
+        cp.stats.update({"min": mn, "max": mx, "mean": mean, "q1": q1, "median": med, "q3": q3, "mad": mad})
+        iqr = q3 - q1
+        if iqr > 0:
+            lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+            k = self._flag("outlier", col, f"{x} < {lo!r} OR {x} > {hi!r}")
+            cp.stats["outliers_iqr"] = k
+            self._issue("outlier", col, k, f"{k:,} values fall outside {lo:,.4g} to {hi:,.4g} (1.5 × IQR rule)")
+        if mad > 0:
+            cp.stats["outliers_mad"] = self._one(
+                f"SELECT count(*) FROM {self.t} WHERE abs({x} - ?) / (1.4826 * ?) > 3.5", [med, mad]
+            )[0]
+        if 0 < n_neg <= 0.02 * n:
+            k = self._flag("negative", col, f"{x} < 0")
+            self._issue("negative", col, k, f"{k:,} negative values in a column that is otherwise positive")
+
+    def check_spelling(self, cp: ColumnProfile) -> None:
+        if cp.inferred_type not in ("text", "code", "boolean") or cp.distinct > 50_000 or cp.distinct < 2:
+            return
+        col, v = cp.name, _text(cp.name)
+        norm = f"lower(regexp_replace(trim({v}), '\\s+', ' ', 'g'))"
+        # Same value written with different capitals or spaces: flag rows that differ from the most common form.
+        self.con.execute(
+            f"""CREATE OR REPLACE TEMP TABLE __variants AS
+                SELECT {norm} AS k, {v} AS raw, count(*) AS c FROM {self.t}
+                WHERE {q(col)} IS NOT NULL AND trim({v}) <> '' GROUP BY 1, 2"""
+        )
+        self.con.execute(
+            """CREATE OR REPLACE TEMP TABLE __canon AS
+               SELECT k, arg_max(raw, c) AS canon FROM __variants GROUP BY k HAVING count(*) > 1"""
+        )
+        n = self._flag(
+            "inconsistent_spelling", col,
+            f"{norm} IN (SELECT k FROM __canon) AND {v} NOT IN (SELECT canon FROM __canon)",
+        )
+        self._issue("inconsistent_spelling", col, n, f"{n:,} values differ from a more common form only by capitals or spaces")
+
+        # Near matches among frequent values (for example "Sao Paulo" vs "Sao Paolo").
+        self.con.execute(
+            f"""CREATE OR REPLACE TEMP TABLE __top AS
+                SELECT k, sum(c) AS c FROM __variants WHERE length(k) >= 4
+                GROUP BY k ORDER BY c DESC LIMIT {NEAR_MATCH_TOP}"""
+        )
+        self.con.execute(
+            f"""CREATE OR REPLACE TEMP TABLE __near AS
+                SELECT b.k AS rare FROM __top a JOIN __top b
+                  ON a.k <> b.k AND a.c >= 10 * b.c
+                 AND jaro_winkler_similarity(a.k, b.k) >= {NEAR_MATCH_SIMILARITY}
+                 AND NOT regexp_matches(a.k, '[0-9]') AND NOT regexp_matches(b.k, '[0-9]')"""
+        )
+        n = self._flag("near_match", col, f"{norm} IN (SELECT rare FROM __near)")
+        self._issue("near_match", col, n, f"{n:,} rare values look like misspellings of a common value")
+
+    def check_pattern(self, cp: ColumnProfile) -> None:
+        # Short category lists (order status, state) are covered by the spelling checks instead.
+        if cp.inferred_type not in ("text", "code", "integer") or cp.distinct <= PATTERN_MIN_DISTINCT:
+            return
+        col, v = cp.name, _text(cp.name)
+        shape = (f"regexp_replace(regexp_replace(regexp_replace(trim({v}), '[0-9]', '9', 'g'), "
+                 f"'[a-z]', 'a', 'g'), '[A-Z]', 'A', 'g')")
+        miss = _missing_expr(col)
+        r = self._one(
+            f"""SELECT s, c, total FROM (
+                  SELECT {shape} AS s, count(*) AS c, sum(count(*)) OVER () AS total
+                  FROM {self.t} WHERE NOT {miss} GROUP BY 1) ORDER BY c DESC LIMIT 1"""
+        )
+        if not r or r[2] < 20:
+            return
+        top, c, total = r
+        needed = PATTERN_SHARE_DIGITS if set(top) <= set("9-+") else PATTERN_SHARE
+        if c / total >= needed and c < total and len(top) <= 40:
+            n = self._flag("pattern", col, f"NOT {miss} AND {shape} <> ?", [top])
+            self._issue("pattern", col, n, f"{n:,} values do not match the usual format '{top}' ({c / total:.0%} of values)")
+            cp.stats["usual_format"] = top
+
+    # ------------------------------------------------------------ table level
+
+    def check_duplicates(self, cols: list[ColumnProfile]) -> None:
+        names = ", ".join(q(c.name) for c in cols)
+        self.con.execute(
+            f"""CREATE OR REPLACE TEMP TABLE __dup AS
+                SELECT rowid AS rid FROM (
+                  SELECT rowid, row_number() OVER (PARTITION BY {names} ORDER BY rowid) AS n FROM {self.t})
+                WHERE n > 1"""
+        )
+        n = self._flag("duplicate_rows", None, "rowid IN (SELECT rid FROM __dup)")
+        self._issue("duplicate_rows", None, n, f"{n:,} rows are exact copies of an earlier row", examples=[])
+        for cp in cols:
+            idlike = cp.name.lower() == "id" or cp.name.lower().endswith(("_id", " id")) or (
+                cp.inferred_type in ("code", "text", "integer") and cp.distinct >= 0.98 * (cp.rows - cp.missing) > 0
+            )
+            present = cp.rows - cp.missing
+            if not idlike or present == 0 or cp.distinct == present:
+                continue
+            col = cp.name
+            self.con.execute(
+                f"""CREATE OR REPLACE TEMP TABLE __dupk AS
+                    SELECT rowid AS rid FROM (
+                      SELECT rowid, row_number() OVER (PARTITION BY {q(col)} ORDER BY rowid) AS n
+                      FROM {self.t} WHERE NOT {_missing_expr(col)}) WHERE n > 1"""
+            )
+            k = self._flag("duplicate_key", col, "rowid IN (SELECT rid FROM __dupk)")
+            self._issue("duplicate_key", col, k, f"{k:,} repeated values in a column that looks like an ID")
+
+    def check_dependencies(self, cols: list[ColumnProfile]) -> None:
+        """A column that (almost always) decides another, such as zip code -> city."""
+        cands = [c for c in cols if c.inferred_type in ("text", "code", "boolean") and 1 < c.distinct < 0.9 * c.rows][:FD_MAX_COLUMNS]
+        if len(cands) < 2:
+            return
+        if self.rows > FD_MAX_ROWS:
+            self.notes.append(f"Dependency checks used the first {FD_MAX_ROWS:,} rows.")
+        deciders: dict[str, list[str]] = {}
+        for a in cands:
+            for b in cands:
+                if a is b:
+                    continue
+                self.check_cancel()
+                A, B = q(a.name), q(b.name)
+                base = f"(SELECT rowid AS rid, {A} AS a, {B} AS b FROM {self.t} WHERE rowid < {FD_MAX_ROWS} AND {A} IS NOT NULL AND {B} IS NOT NULL)"
+                r = self._one(
+                    f"""SELECT count(*) FILTER (WHERE nb = 1), count(*) FILTER (WHERE nb > 1)
+                        FROM (SELECT a, count(DISTINCT b) AS nb, count(*) AS n FROM {base} GROUP BY a HAVING n >= 2)"""
+                )
+                clean_groups, bad_groups = r
+                total = clean_groups + bad_groups
+                if total < 10 or bad_groups == 0 or clean_groups / total < 0.9:
+                    continue
+                self.con.execute(
+                    f"""CREATE OR REPLACE TEMP TABLE __fd AS
+                        WITH g AS (SELECT a, b, count(*) AS c FROM {base} GROUP BY a, b),
+                             m AS (SELECT a, arg_max(b, c) AS mode_b FROM g GROUP BY a HAVING count(*) > 1)
+                        SELECT s.rid FROM {base} s JOIN m USING (a) WHERE s.b <> m.mode_b"""
+                )
+                self.con.execute(
+                    "INSERT INTO __flags SELECT ?, 'dependency', ?, rid FROM __fd WHERE rid NOT IN "
+                    "(SELECT rid FROM __flags WHERE tbl=? AND kind='dependency' AND col=?)",
+                    [self.table, b.name, self.table, b.name],
+                )
+                if self._one("SELECT count(*) FROM __fd")[0]:
+                    deciders.setdefault(b.name, []).append(a.name)
+        for col, by in deciders.items():
+            n = self._one(
+                "SELECT count(*) FROM __flags WHERE tbl=? AND kind='dependency' AND col=?", [self.table, col]
+            )[0]
+            self._issue("dependency", col, n,
+                        f"{n:,} rows have a {col} that differs from the usual one for the same {', '.join(by)}",
+                        related=", ".join(by))
+
+    def check_date_order(self, cols: list[ColumnProfile]) -> None:
+        dates = [c for c in cols if c.inferred_type == "date"]
+        for a in dates:
+            for b in dates:
+                if a is b:
+                    continue
+                A = f"TRY_CAST(trim({_text(a.name)}) AS TIMESTAMP)"
+                B = f"TRY_CAST(trim({_text(b.name)}) AS TIMESTAMP)"
+                ok, bad = self._one(
+                    f"SELECT count(*) FILTER (WHERE {A} <= {B}), count(*) FILTER (WHERE {A} > {B}) FROM {self.t}"
+                )
+                if ok + bad >= 20 and bad > 0 and ok / (ok + bad) >= 0.95:
+                    n = self._flag("date_order", b.name, f"{A} > {B}")
+                    self._issue("date_order", b.name, n,
+                                f"{n:,} rows have {b.name} before {a.name}, unlike {ok / (ok + bad):.1%} of rows",
+                                related=a.name)
+
+    def run(self) -> TableProfile:
+        described = self.con.execute(f"DESCRIBE {self.t}").fetchall()
+        cols: list[ColumnProfile] = []
+        for name, stored, *_ in described:
+            self.check_cancel()
+            cp = self.infer(name, stored)
+            cols.append(cp)
+            self.check_missing(cp)
+            self.check_wrong_type(cp)
+            self.check_numeric(cp)
+            self.check_spelling(cp)
+            self.check_pattern(cp)
+        self.check_cancel()
+        self.check_duplicates(cols)
+        self.check_date_order(cols)
+        self.check_dependencies(cols)
+        return TableProfile(self.table, self.rows, cols, self.issues, self.notes)
+
+
+def profile_table(con: duckdb.DuckDBPyConnection, table: str, check_cancel=lambda: None) -> TableProfile:
+    return Profiler(con, table, check_cancel).run()
+
+
+def flagged_cells(con: duckdb.DuckDBPyConnection, table: str, kinds: set[str] | None = None) -> set[tuple[int, str]]:
+    """(row id, column) pairs flagged by the last profile of a table. Used by the Raha scorer in Stage 3B."""
+    rows = con.execute("SELECT kind, col, rid FROM __flags WHERE tbl = ? AND col IS NOT NULL", [table]).fetchall()
+    return {(rid, col) for kind, col, rid in rows if kinds is None or kind in kinds}

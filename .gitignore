@@ -257,3 +257,6 @@ node_modules/
 *.duckdb
 *.duckdb.wal
 checkpoints.sqlite*
+
+# Offline Pyodide files for the sandbox (fetched by app/scripts/fetch_pyodide.mjs)
+/app/sandbox/pyodide/

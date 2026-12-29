@@ -11,6 +11,12 @@ from engine.server import create_app
 TOKEN = "t" * 43
 
 
+@pytest.fixture(autouse=True)
+def _tmp_workspace(tmp_path, monkeypatch):
+    # Keep session databases out of the real %LOCALAPPDATA% during tests.
+    monkeypatch.setattr("engine.server.session_dir", lambda: tmp_path / "sessions")
+
+
 def client_for(**kwargs):
     return TestClient(create_app(TOKEN, **kwargs))
 

@@ -32,6 +32,10 @@ def main() -> int:
         "--paths", str(REPO),
         "--exclude-module", "tkinter",
         "--exclude-module", "pytest",
+        # Polars (156 MB) is only referenced by fastexcel's optional to_polars(); the engine
+        # reads Excel straight to Arrow. Add it back when a stage really uses Polars.
+        "--exclude-module", "polars",
+        "--exclude-module", "_polars_runtime_32",
     ])
     exe = dist / "tracetale-engine" / "tracetale-engine.exe"
     if not exe.exists():

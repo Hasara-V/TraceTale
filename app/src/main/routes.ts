@@ -1,25 +1,56 @@
-// The only engine calls the window may ask for. The renderer sends a name;
-// the main process maps it to a method and path and adds the token.
+// The only engine calls the window may ask for. The renderer sends a name and
+// simple parameters; the main process checks them, builds the path and adds the token.
 
 export interface EngineRoute {
-  method: 'GET' | 'POST'
-  path: string
+  method: 'GET' | 'POST' | 'DELETE'
+  path: string // may contain :tableId or :jobId
   timeoutMs: number
 }
 
 export const ENGINE_ROUTES = {
   health: { method: 'GET', path: '/health', timeoutMs: 5_000 },
   // Up to 3 rate-limit retries of about 30 s each, plus the call itself.
-  llmTest: { method: 'POST', path: '/llm/test', timeoutMs: 150_000 }
+  llmTest: { method: 'POST', path: '/llm/test', timeoutMs: 150_000 },
+  workspace: { method: 'GET', path: '/workspace', timeoutMs: 10_000 },
+  tablePreview: { method: 'GET', path: '/tables/:tableId/preview', timeoutMs: 30_000 },
+  tableProfile: { method: 'POST', path: '/tables/:tableId/profile', timeoutMs: 10_000 },
+  tableRemove: { method: 'DELETE', path: '/tables/:tableId', timeoutMs: 10_000 },
+  joins: { method: 'POST', path: '/workspace/joins', timeoutMs: 10_000 },
+  job: { method: 'GET', path: '/jobs/:jobId', timeoutMs: 10_000 },
+  jobCancel: { method: 'POST', path: '/jobs/:jobId/cancel', timeoutMs: 10_000 }
 } as const satisfies Record<string, EngineRoute>
 
 export type EngineRouteName = keyof typeof ENGINE_ROUTES
 
-export function resolveRoute(name: unknown): EngineRoute | null {
+// Ids are created by the engine: short letters/digits only, so nothing else can be injected into a path.
+const ID = /^[A-Za-z0-9_-]{1,64}$/
+
+export function resolveRoute(name: unknown, params: unknown = {}): EngineRoute | null {
   if (typeof name !== 'string' || !Object.hasOwn(ENGINE_ROUTES, name)) return null
-  return ENGINE_ROUTES[name as EngineRouteName]
+  const route: EngineRoute = ENGINE_ROUTES[name as EngineRouteName]
+  const p = (params && typeof params === 'object' ? params : {}) as Record<string, unknown>
+  let ok = true
+  const path = route.path.replace(/:(\w+)/g, (_m, key: string) => {
+    const v = p[key]
+    if (typeof v !== 'string' || !ID.test(v)) {
+      ok = false
+      return ''
+    }
+    return encodeURIComponent(v)
+  })
+  return ok ? { ...route, path } : null
 }
 
 export function authHeaders(token: string): Record<string, string> {
   return { Authorization: `Bearer ${token}` }
+}
+
+export const ALLOWED_FILE_EXTENSIONS = [
+  'csv', 'tsv', 'txt', 'xlsx', 'xlsm', 'xls', 'parquet', 'sqlite', 'sqlite3', 'db'
+] as const
+
+export function allowedFile(path: unknown): path is string {
+  if (typeof path !== 'string' || path.length > 1000 || path.includes('\0')) return false
+  const ext = path.split('.').pop()?.toLowerCase() ?? ''
+  return (ALLOWED_FILE_EXTENSIONS as readonly string[]).includes(ext)
 }

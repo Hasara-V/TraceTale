@@ -1,0 +1,22 @@
+# One line ending everywhere: LF in Git and in the working folder, on every PC.
+# (Without this, files written by different tools switch between LF and CRLF,
+# and diffs show whole files as changed.)
+* text=auto eol=lf
+
+# Windows scripts need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Never touch binary files.
+*.png binary
+*.jpg binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.whl binary
+*.wasm binary
+*.parquet binary
+*.sqlite binary
+*.duckdb binary
+*.xlsx binary

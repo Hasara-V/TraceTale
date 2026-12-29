@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { buildCsp } from '../../app/src/main/csp'
+import { buildCsp, SANDBOX_CSP } from '../../app/src/main/csp'
 import { engineCommand } from '../../app/src/main/engine'
-import { authHeaders, resolveRoute } from '../../app/src/main/routes'
+import { allowedFile, authHeaders, resolveRoute } from '../../app/src/main/routes'
+import { resolveSandboxFile } from '../../app/src/main/sandbox-paths'
 
 describe('engine routes allow-list', () => {
   it('maps known names', () => {
@@ -57,5 +58,60 @@ describe('engine command', () => {
   it('never puts a token on the command line', () => {
     const c = engineCommand(true, '', 'R')
     expect(c.args.join(' ')).not.toMatch(/token/i)
+  })
+})
+
+describe('route parameters', () => {
+  it('fills in checked ids', () => {
+    expect(resolveRoute('tablePreview', { tableId: 't3' })?.path).toBe('/tables/t3/preview')
+    expect(resolveRoute('job', { jobId: 'abc123' })?.path).toBe('/jobs/abc123')
+  })
+
+  it('refuses ids that could change the path', () => {
+    for (const tableId of ['../shutdown', 't1/../../x', 't1?x=1', '', 'a'.repeat(65), 'x y']) {
+      expect(resolveRoute('tablePreview', { tableId })).toBeNull()
+    }
+    expect(resolveRoute('tablePreview', {})).toBeNull()
+    expect(resolveRoute('tablePreview', { tableId: 5 })).toBeNull()
+  })
+
+  it('accepts only data file types', () => {
+    expect(allowedFile(String.raw`C:\Data Science AI Agent\orders.csv`)).toBe(true)
+    expect(allowedFile(String.raw`D:\x\book.XLSX`)).toBe(true)
+    const nul = String.fromCharCode(0)
+    for (const p of [String.raw`C:\x\run.exe`, String.raw`C:\x\.env`, `C:/x/a.csv${nul}.exe`, 42, null]) {
+      expect(allowedFile(p)).toBe(false)
+    }
+  })
+})
+
+describe('sandbox', () => {
+  const root = String.raw`C:\Program Files\TraceTale\resources\sandbox`
+
+  it('serves only files inside the sandbox folder', () => {
+    expect(resolveSandboxFile(root, 'tt-sandbox://app/pyodide/pyodide.mjs')).toBe(root + String.raw`\pyodide\pyodide.mjs`)
+    // The URL parser folds "../" into the path, so these stay inside the folder (and the files do not exist).
+    for (const url of ['tt-sandbox://app/../../../.env', 'tt-sandbox://app/%2e%2e/%2e%2e/main.log']) {
+      const file = resolveSandboxFile(root, url)
+      expect(file === null || file.startsWith(root + '\\')).toBe(true)
+    }
+    // Backslash tricks, other hosts and other schemes are refused outright.
+    for (const url of [
+      'tt-sandbox://app/..%5c..%5c.env',
+      'tt-sandbox://app/%5c..%5c..%5cmain.log',
+      'tt-sandbox://other/index.html',
+      'https://app/index.html',
+      'tt-sandbox://app/',
+      'not a url'
+    ]) {
+      expect(resolveSandboxFile(root, url)).toBeNull()
+    }
+  })
+
+  it('sandbox policy allows WebAssembly but no network, eval or files', () => {
+    expect(SANDBOX_CSP).toContain("script-src tt-sandbox: 'wasm-unsafe-eval'")
+    expect(SANDBOX_CSP).toContain('connect-src tt-sandbox:')
+    expect(SANDBOX_CSP).toContain("default-src 'none'")
+    expect(SANDBOX_CSP).not.toMatch(/https?:|wss?:|file:|'unsafe-eval'|'unsafe-inline'|\*/)
   })
 })

@@ -122,14 +122,18 @@ export class Engine {
     }
   }
 
-  async request(route: EngineRoute): Promise<{ ok: boolean; status: number; body: unknown }> {
+  async request(
+    route: EngineRoute,
+    body?: unknown
+  ): Promise<{ ok: boolean; status: number; body: unknown }> {
     if (!this.child || !this.port) {
       return { ok: false, status: 0, body: { ok: false, message: 'The engine is not running.' } }
     }
     try {
       const res = await fetch(`http://127.0.0.1:${this.port}${route.path}`, {
         method: route.method,
-        headers: authHeaders(this.token),
+        headers: { ...authHeaders(this.token), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(route.timeoutMs)
       })
       return { ok: res.ok, status: res.status, body: await res.json() }
@@ -141,6 +145,35 @@ export class Engine {
         body: { ok: false, message: timedOut ? 'The engine took too long to answer.' : 'Could not reach the engine.' }
       }
     }
+  }
+
+  /** Binary request (Arrow table bytes to or from the engine). Main process only. */
+  async requestBytes(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: ArrayBuffer
+  ): Promise<{ ok: boolean; bytes?: ArrayBuffer; json?: unknown; message?: string }> {
+    if (!this.child || !this.port) return { ok: false, message: 'The engine is not running.' }
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.port}${path}`, {
+        method,
+        headers: authHeaders(this.token),
+        body: body ? new Uint8Array(body) : undefined,
+        signal: AbortSignal.timeout(120_000)
+      })
+      const type = res.headers.get('content-type') ?? ''
+      if (type.includes('json')) {
+        const json = await res.json()
+        return { ok: res.ok, json, message: (json as { message?: string }).message }
+      }
+      return { ok: res.ok, bytes: await res.arrayBuffer() }
+    } catch (err) {
+      return { ok: false, message: `Could not reach the engine: ${(err as Error).message}` }
+    }
+  }
+
+  get listeningPort(): number {
+    return this.port
   }
 
   async stop(): Promise<void> {

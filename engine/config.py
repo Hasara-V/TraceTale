@@ -41,6 +41,12 @@ def cache_dir() -> Path:
     return REPO_ROOT / "engine" / ".llm_cache"
 
 
+def session_dir() -> Path:
+    """Session databases (copies of loaded tables). Deleted when the engine stops."""
+    base = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "TraceTale"
+    return base / "sessions"
+
+
 @dataclass(frozen=True)
 class Settings:
     gemini_api_key: str
