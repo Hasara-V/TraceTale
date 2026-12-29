@@ -1,0 +1,28 @@
+# Windows installer. Files are listed explicitly so nothing else (such as .env) can slip in.
+appId: io.github.hasara-v.tracetale
+productName: TraceTale
+copyright: Copyright (c) 2026 Vishmi Hasara
+directories:
+  output: release
+  buildResources: build
+asar: true
+files:
+  - out/**/*
+  - package.json
+  - "!**/.env*"
+extraResources:
+  # The PyInstaller engine built by scripts/build_engine.py
+  - from: ../build/engine-dist/tracetale-engine
+    to: engine
+    filter:
+      - "**/*"
+      - "!**/.env*"
+win:
+  target:
+    - target: nsis
+      arch: x64
+nsis:
+  oneClick: true
+  perMachine: false
+  artifactName: TraceTale-Setup-${version}.exe
+  deleteAppDataOnUninstall: false
