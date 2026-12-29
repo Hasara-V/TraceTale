@@ -8,14 +8,14 @@ __pycache__/
 
 # Distribution / packaging
 .Python
-build/
+/build/
 develop-eggs/
 dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -221,3 +221,39 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---------------------------------------------------------------
+# TraceTale
+# Root-anchored (leading slash) so source folders such as
+# engine/data/ are never hidden.
+# ---------------------------------------------------------------
+
+# Secrets: keep the example, ignore everything else
+!.env.example
+
+# Private files, datasets and the download script
+/local/
+/data/
+
+# Node and Electron build output
+node_modules/
+/app/dist/
+/app/out/
+/app/release/
+/app/dist-electron/
+*.exe
+*.msi
+*.blockmap
+
+# Trained model files
+/models/
+*.lgb
+*.pkl
+*.joblib
+
+# AI answer cache and runtime state
+/.cache/
+/engine/.llm_cache/
+*.duckdb
+*.duckdb.wal
+checkpoints.sqlite*
