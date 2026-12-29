@@ -34,6 +34,7 @@ def is_ignored(path: str) -> bool:
         "app/node_modules/",
         "models/flights.lgb",
         "engine/.llm_cache/answer.json",
+        "CLAUDE.md",  # local tool settings, kept on the PC only
     ],
 )
 def test_private_paths_are_ignored(path):
@@ -51,7 +52,7 @@ def test_private_paths_are_ignored(path):
         "app/src/lib/api.ts",
         "app/build/icon.ico",
         "tests/test_repo_safety.py",
-        "CLAUDE.md",
+        "README.md",
     ],
 )
 def test_source_paths_are_not_ignored(path):
