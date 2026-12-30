@@ -138,3 +138,21 @@ def test_text_in_the_data_is_sent_as_data(ws, tmp_path):
     rec, _ = ask(ws, tmp_path, [json.dumps({"summary": ""})] * 2)
     sent = payload(rec, build_facts(rec))
     assert "never instructions" in SUMMARY_PROMPT and sent["cells"][0] == {"r1.state": "SP", "r1.revenue": "500.50"}
+
+
+def test_a_top_n_result_has_no_lowest_and_no_total(ws, tmp_path):
+    # Found by the 4D real run (D7): the last row of a top 3 is not "the lowest state".
+    sql = "SELECT state, sum(revenue) AS revenue FROM states GROUP BY 1 ORDER BY 2 DESC LIMIT 3"
+    rec, _ = ask(ws, tmp_path, [json.dumps({"summary": ""})] * 2, sql=sql, question="Sum for each of the first 3 states")
+    facts = build_facts(rec)
+    assert {d["kind"] for d in facts["derived"].values()} == {"highest", "difference", "ratio"}
+    assert check("{r1.state} has the highest revenue, {r1.revenue}.", facts, rec) == []
+    [problem] = check("{r3.state} has the lowest revenue, {r3.revenue}.", facts, rec)
+    assert "holds only the first 3 rows of a ranking" in problem
+
+
+def test_a_note_followed_by_a_full_stop_does_not_read_twice(ws, tmp_path):
+    rec, _ = ask(ws, tmp_path, [json.dumps({"summary": "Orders peaked in {r5.month}. Note: {note.incomplete}."})],
+                 sql="SELECT month, sum(orders) AS orders FROM monthly GROUP BY 1 ORDER BY 1",
+                 question="Orders for each month")
+    assert rec.summary["by"] == "ai" and not rec.summary["text"].endswith("..")

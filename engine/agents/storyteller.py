@@ -431,12 +431,24 @@ def _literal_in(value: str, text: str) -> bool:
     return v in t or words in t
 
 
+DATE_UNITS = {"year", "quarter", "month", "week", "day", "hour", "minute", "second", "dow", "doy", "isodow",
+              "isoyear", "epoch", "yearweek"}
+
+
+def _unit_or_format(lit: exp.Literal) -> bool:
+    """'year' in date_part('year', x), or '%Y-%m' in strftime(x, '%Y-%m'): part of a function, not a value."""
+    parent = lit.parent
+    if not lit.is_string or not isinstance(parent, exp.Func) or isinstance(parent, exp.Cast):
+        return False
+    v = str(lit.this).strip().lower()
+    return v in DATE_UNITS or "%" in v
+
+
 def from_question(cond: exp.Expression, text: str) -> bool | None:
     """True: every value the condition compares with is in the question; False: not; None: no values to check."""
     if isinstance(cond, (exp.Is, exp.Not)) and any(True for _ in cond.find_all(exp.Null)):
         return False  # leaving out empty values never comes from the question's own words
-    lits = [lit for lit in cond.find_all(exp.Literal)
-            if not (lit.parent and isinstance(lit.parent, (exp.TimestampTrunc, exp.DateTrunc, exp.TimeToStr)))]
+    lits = [lit for lit in cond.find_all(exp.Literal) if not _unit_or_format(lit)]
     if not lits:
         return None
     return all(_literal_in(str(lit.this), text) for lit in lits)

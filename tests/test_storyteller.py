@@ -327,3 +327,12 @@ def test_numbers_the_ai_made_up_are_hidden(ws, tmp_path):
     t, _ = teller(ws, tmp_path, [plan("SELECT count(*) AS n FROM orders", definition="About 4321 orders are counted.")])
     rec = t.ask("How many orders?")
     assert rec.measure["definition"] == HIDDEN
+
+
+def test_a_year_in_date_part_counts_as_the_questions_own_filter(ws, tmp_path):
+    # Found by the 4D real run (D8): 'year' in date_part('year', x) is a unit, not a value to compare.
+    sql = "SELECT count(*) AS orders FROM orders WHERE date_part('year', ordered) = 2018"
+    t, _ = teller(ws, tmp_path, [plan(sql)])
+    rec = t.ask("How many orders were placed in 2018?")
+    assert [f["condition"] for f in rec.filters] == ["DATE_PART('year', ordered) = 2018"] and not rec.left_out
+    assert not rec.needs_approval and rec.query.rows == [[120]]

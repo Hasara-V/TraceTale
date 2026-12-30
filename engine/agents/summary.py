@@ -116,6 +116,20 @@ def _aggregated(sql: str) -> tuple[bool, list[bool]]:
     return bool(aggs or tree.args.get("group") is not None), additive
 
 
+def _limited(sql: str) -> str | None:
+    """For a result cut by LIMIT: "desc" (a top N), "asc" (a bottom N) or "any" (no order). None: not cut."""
+    try:
+        tree = sqlglot.parse_one(sql, read="duckdb")
+    except sqlglot.errors.SqlglotError:
+        return None
+    if not isinstance(tree, exp.Select) or tree.args.get("limit") is None:
+        return None
+    order = tree.args.get("order")
+    if order is None or not order.expressions:
+        return "any"
+    return "desc" if order.expressions[0].args.get("desc") else "asc"
+
+
 def _change_text(d: float, kind: str) -> str:
     if kind == "share":
         return f"{abs(d) * 100:.1f} percentage points"
@@ -151,6 +165,9 @@ def build_facts(rec, card: dict | None = None) -> dict:
     kinds = q.column_kinds or ["text"] * len(q.columns)
     private = _private_columns(rec.sql or q.sql, card)
     aggregated, additive = _aggregated(rec.sql or q.sql)
+    # A top 5 (ORDER BY ... DESC LIMIT 5) shows only the top: its last row is not "the lowest", and its sum is
+    # not a total. Only the end the ranking keeps can be described.
+    limited = _limited(rec.sql or q.sql)
     names = [_safe(c, k) for k, c in enumerate(q.columns)]
     axis = q.axis or {}
     time_rows = bool(axis.get("periods"))
@@ -194,12 +211,14 @@ def build_facts(rec, card: dict | None = None) -> dict:
                 continue
             hi = max(vals, key=lambda t: t[1])
             lo = min(vals, key=lambda t: t[1])
-            add("highest", f"highest {col}: {label_of(hi[0])}", hi[1], kind, f"largest {col} of the {n} rows",
-                [f"r{hi[0] + 1}.{col}"], row=hi[0], column=col, rank=1)
-            add("lowest", f"lowest {col}: {label_of(lo[0])}", lo[1], kind, f"smallest {col} of the {n} rows",
-                [f"r{lo[0] + 1}.{col}"], row=lo[0], column=col, rank=-1)
+            if limited in (None, "desc"):
+                add("highest", f"highest {col}: {label_of(hi[0])}", hi[1], kind, f"largest {col} of the {n} rows",
+                    [f"r{hi[0] + 1}.{col}"], row=hi[0], column=col, rank=1)
+            if limited in (None, "asc"):
+                add("lowest", f"lowest {col}: {label_of(lo[0])}", lo[1], kind, f"smallest {col} of the {n} rows",
+                    [f"r{lo[0] + 1}.{col}"], row=lo[0], column=col, rank=-1)
             total = sum(v for _, v in vals)
-            if k < len(additive) and additive[k] and kind != "share":
+            if k < len(additive) and additive[k] and kind != "share" and limited is None:
                 add("total", f"total {col} over all {n} rows", total, kind, f"sum of {col} over the {n} rows",
                     [], column=col)
                 if total > 0:
@@ -245,6 +264,7 @@ def build_facts(rec, card: dict | None = None) -> dict:
     notes = notes_for(rec)
     return {"cells": cells, "derived": {d["ref"]: d for d in derived}, "notes": notes, "names": names,
             "kinds": kinds, "send": send, "labels": labels, "measures": measures, "aggregated": aggregated,
+            "limited": limited,
             "time": time_rows, "rows": n}
 
 
@@ -430,6 +450,10 @@ def _check_clause(clause: str, facts: dict, rec, label_values: dict[str, set[int
         m = words.search(ranking_text)
         if not m:
             continue
+        if facts.get("limited") and facts["limited"] != ("desc" if best else "asc"):
+            problems.append(f"“{m.group(0)}” cannot be told from this result: it holds only the first "
+                            f"{facts['rows']} rows of a ranking, not every row.")
+            continue
         before = ranking_text[:m.start()].split()
         rank = ORDINALS.get(before[-1].lower(), 1) if before else 1
         rank_facts = [d for d in dfacts if d["kind"] in ("highest", "lowest")]
@@ -518,6 +542,9 @@ def fill(text: str, facts: dict, rec) -> list[dict]:
             lo_sql = [lo.count_sql for lo in rec.left_out if lo.count_sql] if r == "note.left_out" else []
             out.append({"text": facts["notes"][r], "note": r,
                         "trace": {"query": q.id, "sql": q.sql, "count_sql": lo_sql, "written_by": "TraceTale"}})
+            if facts["notes"][r].endswith(".") and text[m.end():m.end() + 1] == ".":
+                pos = m.end() + 1  # "{note.x}." would read ".." after the note's own full stop
+                continue
         pos = m.end()
     if pos < len(text):
         out.append({"text": text[pos:]})
