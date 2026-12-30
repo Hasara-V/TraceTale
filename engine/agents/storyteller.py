@@ -183,7 +183,8 @@ class LeftOut:
     condition: str
     table: str | None = None
     rows_left_out: int | None = None  # counted by code; None when it could not be counted
-    rows_total: int | None = None
+    rows_total: int | None = None  # rows of the table that the question's filters keep
+    after_filters: bool = False  # True when rows_total counts only the rows the filters keep
     explained: bool = True  # False: a condition in the SQL that the plan did not list
 
 
@@ -256,6 +257,17 @@ def unexplained_conditions(sql: str, declared: list[str]) -> list[str]:
                 known.add(n)
     tree = sqlglot.parse_one(sql, read="duckdb")
     return [c for c in _conds(tree) if _norm(c) not in known]
+
+
+def _unqualified(cond: str) -> str | None:
+    """o.status = 'x' -> status = 'x', so a condition can be counted on its own table."""
+    try:
+        tree = sqlglot.parse_one(cond, read="duckdb")
+    except sqlglot.errors.SqlglotError:
+        return None
+    for c in tree.find_all(exp.Column):
+        c.set("table", None)
+    return tree.sql(dialect="duckdb")
 
 
 def _clean_text(text: Any, facts: dict) -> str:
@@ -356,24 +368,35 @@ class Storyteller:
             if not isinstance(x, dict):
                 continue
             lo = LeftOut(_clean_text(x.get("description"), facts), str(x.get("keep", "")), str(x.get("table") or ""))
-            lo.rows_left_out, lo.rows_total = self._count_left_out(cur, names, lo.table, lo.condition)
+            self._count_left_out(cur, names, lo, [f["condition"] for f in rec.filters])
             rec.left_out.append(lo)
         declared = [f["condition"] for f in rec.filters] + [lo.condition for lo in rec.left_out]
         for c in unexplained_conditions(sql, declared):
             rec.left_out.append(LeftOut("A condition in the SQL that the plan does not explain.", c, explained=False))
-        rec.needs_approval = bool(rec.left_out)
+        # Approval is needed when rows really are left out, or when TraceTale could not count them.
+        rec.needs_approval = any(not lo.explained or lo.rows_left_out != 0 for lo in rec.left_out)
 
     @staticmethod
-    def _count_left_out(cur, names: dict[str, str], table: str, keep: str) -> tuple[int | None, int | None]:
-        """Rows of the table the condition leaves out, counted by code through the 4A checks."""
-        if table not in names or not keep.strip():
-            return None, None
-        try:
-            [(total, kept)] = checked_rows(
-                cur, f"SELECT count(*), count(*) FILTER (WHERE coalesce(({keep}), false)) FROM {q(table)}", names)
-        except (QueryError, ValueError):
-            return None, None
-        return int(total) - int(kept), int(total)
+    def _count_left_out(cur, names: dict[str, str], lo: LeftOut, filters: list[str]) -> None:
+        """Rows of the table the condition leaves out, counted by code through the 4A checks.
+
+        Counted among the rows the question's own filters keep, when those filters work on that table
+        alone (delivered orders without a delivery date, not all orders without one)."""
+        keep = _unqualified(lo.condition) if lo.condition.strip() else None
+        if lo.table not in names or not keep:
+            return
+        own = [f for f in (_unqualified(c) for c in filters) if f]
+        for where, after in ((" AND ".join(f"({f})" for f in own), True), ("", False)):
+            if after and not where:
+                continue
+            sql = (f"SELECT count(*), count(*) FILTER (WHERE coalesce(({keep}), false)) FROM {q(lo.table)}"
+                   + (f" WHERE {where}" if where else ""))
+            try:
+                [(total, kept)] = checked_rows(cur, sql, names)
+            except (QueryError, ValueError):
+                continue
+            lo.rows_left_out, lo.rows_total, lo.after_filters = int(total) - int(kept), int(total), after
+            return
 
     def run(self, rec: AskRecord, cur=None) -> AskRecord:
         """Run the plan's SQL. Called at once when no rows are left out, otherwise after approval."""

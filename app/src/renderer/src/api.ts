@@ -158,6 +158,7 @@ export interface LeftOut {
   table: string | null
   rows_left_out: number | null // counted by code; null when it could not be counted
   rows_total: number | null
+  after_filters: boolean
   explained: boolean // false: a condition in the SQL that the plan does not list
 }
 

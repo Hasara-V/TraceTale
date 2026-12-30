@@ -88,9 +88,21 @@ def test_left_out_rows_are_counted_by_code_and_need_approval(ws, tmp_path):
     rec = t.ask("Delivered orders per month since February 2018")
     assert rec.needs_approval and rec.query is None  # nothing runs before approval
     [lo] = rec.left_out
-    assert (lo.rows_left_out, lo.rows_total, lo.explained) == (12, 120, True)
+    # Counted among the orders the question's filter keeps (from February), not among all 120.
+    assert (lo.rows_left_out, lo.rows_total, lo.after_filters, lo.explained) == (8, 80, True, True)
     t.run(rec)
     assert rec.approved and [r[1] for r in rec.query.rows] == [36, 36]
+
+
+def test_a_condition_that_leaves_out_no_rows_needs_no_approval(ws, tmp_path):
+    t, _ = teller(ws, tmp_path, [plan("SELECT count(*) AS n FROM orders WHERE order_id IS NOT NULL",
+                                      excluded=[("Orders without an id", "o", "o.order_id IS NOT NULL")]),
+                                 plan("SELECT count(*) AS n FROM orders WHERE order_id IS NOT NULL",
+                                      excluded=[("Orders without an id", "orders", "o.order_id IS NOT NULL")])])
+    uncounted = t.ask("How many orders?")
+    assert uncounted.needs_approval and uncounted.left_out[0].rows_left_out is None  # unknown table: not counted
+    rec = t.ask("How many orders now?")
+    assert rec.left_out[0].rows_left_out == 0 and not rec.needs_approval and rec.query.rows == [[120]]
 
 
 def test_a_where_condition_the_plan_does_not_explain_needs_approval(ws, tmp_path):

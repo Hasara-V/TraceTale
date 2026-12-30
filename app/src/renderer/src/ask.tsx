@@ -2,14 +2,14 @@
 // the result (table, chart, SQL) on the right. Every result says which data it used.
 
 import { BarChart, LineChart } from 'echarts/charts'
-import { GridComponent, LegendComponent, MarkAreaComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import * as echarts from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useEffect, useRef, useState } from 'react'
 import { AskRecord, call, fmt, isNumericType, Job, LeftOut, plural, QueryRecord, QueryTable, showValue } from './api'
 import { Cell } from './components'
 
-echarts.use([BarChart, LineChart, GridComponent, LegendComponent, MarkAreaComponent, TitleComponent, TooltipComponent, CanvasRenderer])
+echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TitleComponent, TooltipComponent, CanvasRenderer])
 
 /** The text shown for one cell: period labels for the time column, separators for amounts only. */
 function cellText(q: QueryRecord, row: number, col: number): string {
@@ -96,7 +96,7 @@ function LeftOutRow({ lo }: { lo: LeftOut }): React.JSX.Element {
   const counted =
     lo.rows_left_out === null || lo.rows_total === null
       ? 'TraceTale could not count these rows.'
-      : `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} in ${lo.table} left out (counted by TraceTale).`
+      : `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} ${lo.after_filters ? 'kept by the filters' : 'rows'} in ${lo.table} left out (counted by TraceTale).`
   return (
     <li className={lo.explained ? '' : 'unexplained'}>
       {lo.description} <span className="mono small">{lo.condition}</span>
@@ -487,27 +487,18 @@ export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
       tooltip: { trigger: 'axis', renderMode: 'richText', valueFormatter: fmtNum },
       legend: { top: 0, type: 'scroll' },
       grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true },
-      xAxis: { type: 'category', data: labels },
+      // Periods that may be incomplete are marked with * on the axis and drawn faded.
+      xAxis: { type: 'category', data: labels.map((l) => (incomplete.has(l) ? `${l}*` : l)) },
       yAxis: { type: 'value', axisLabel: { formatter: (v: number) => showValue(v, 'number') } },
-      series: ys.map((i, n) => ({
+      series: ys.map((i) => ({
         name: q.columns[i],
         type: kind,
         connectNulls: false,
         showSymbol: shown.length <= 60,
         data: shown.map((r, k) => {
           const value = r === null ? null : q.rows[r][i]
-          return incomplete.has(labels[k]) ? { value, itemStyle: { opacity: 0.4 } } : value
-        }),
-        // Shade the edge periods that may be incomplete, so a drop there does not look real.
-        markArea:
-          n === 0 && incomplete.size
-            ? {
-                silent: true,
-                itemStyle: { color: 'rgba(160, 160, 160, 0.18)' },
-                label: { show: false },
-                data: labels.filter((l) => incomplete.has(l)).map((l) => [{ xAxis: l }, { xAxis: l }])
-              }
-            : undefined
+          return incomplete.has(labels[k]) ? { value, itemStyle: { opacity: 0.35 } } : value
+        })
       }))
     })
     const resize = new ResizeObserver(() => chart.resize())
@@ -543,7 +534,7 @@ export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
           )}
           {axis?.notes.map((n) => (
             <p key={n} className="small chart-note" data-testid="chart-note">
-              {n}
+              {incomplete.size > 0 && n.includes('may be incomplete') ? `* ${n}` : n}
             </p>
           ))}
           <div ref={el} className="chart-box" data-testid="chart" />
