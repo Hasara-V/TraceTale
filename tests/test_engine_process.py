@@ -5,6 +5,7 @@ import logging
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -32,7 +33,17 @@ def start_engine(parent_pid, local_appdata=None):
     proc.stdin.flush()
     line = proc.stdout.readline().strip()
     assert line.startswith("READY "), f"engine did not start: {line!r} {proc.stderr.read() if proc.poll() is not None else ''}"
+    # Keep reading the log, like Electron does. A full pipe would block the engine's logging.
+    proc.log_lines = []
+    proc.log_reader = threading.Thread(target=lambda: proc.log_lines.extend(proc.stderr), daemon=True)
+    proc.log_reader.start()
     return proc, token, int(line.split()[1])
+
+
+def engine_log(proc) -> str:
+    """Everything the engine logged. Call after it has exited."""
+    proc.log_reader.join(timeout=5)
+    return "".join(proc.log_lines)
 
 
 def wait_exit(proc, seconds=10):
@@ -72,7 +83,7 @@ def test_engine_serves_with_token_and_stops_when_stdin_closes():
     finally:
         proc.stdin.close()  # what Windows does when Electron dies
     assert wait_exit(proc) == 0
-    stderr = proc.stderr.read()
+    stderr = engine_log(proc)
     assert token not in stderr
     assert "stdin closed" in stderr
 
@@ -83,7 +94,7 @@ def test_engine_stops_when_parent_dies():
     parent.wait()
     try:
         assert wait_exit(proc) == 0
-        assert "parent process exited" in proc.stderr.read()
+        assert "parent process exited" in engine_log(proc)
     finally:
         proc.stdin.close()
 

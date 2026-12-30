@@ -85,13 +85,14 @@ def main(argv: list[str] | None = None) -> int:
     server: uvicorn.Server | None = None
 
     def stop(reason: str) -> None:
-        log.info("stopping: %s", reason)
-        if server is not None:
-            server.should_exit = True
         # Hard stop if the graceful one hangs. Daemon, so it never delays a normal exit.
+        # Started before logging: a full stderr pipe would otherwise block the stop itself.
         hard_stop = threading.Timer(5.0, lambda: os._exit(0))
         hard_stop.daemon = True
         hard_stop.start()
+        if server is not None:
+            server.should_exit = True
+        log.info("stopping: %s", reason)
 
     app = create_app(token, on_shutdown=lambda: stop("shutdown requested"))
     del token
