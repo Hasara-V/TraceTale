@@ -8,6 +8,12 @@ Types are inferred later, for analysis only (see profile.py).
 Every loaded table gets a hidden row number (ROW_ID: 1 = first data row), so
 each finding and each change can be traced to an exact row. It is never shown
 in previews and never written to exports.
+
+The session database runs with DuckDB's file and network access switched off
+(see LOCKED_CONFIG), so no query can read or write a file. Files are read by a
+short-lived "file gate" connection (file_gate()) that runs only this module's
+fixed code; the rows reach the session database as Arrow data, which needs no
+file access.
 """
 
 from __future__ import annotations
@@ -21,7 +27,25 @@ import pyarrow as pa
 
 ALLOWED_EXTENSIONS = {".csv", ".tsv", ".txt", ".xlsx", ".xlsm", ".xls", ".parquet", ".sqlite", ".sqlite3", ".db"}
 SQLITE_BATCH_ROWS = 50_000
+ARROW_BATCH_ROWS = 100_000
 ROW_ID = "__tt_row"
+# The session database: no file or network access, no Python variables as tables, and settings locked,
+# so a query cannot switch any of this back on.
+LOCKED_CONFIG = {"enable_external_access": False, "python_enable_replacements": False, "lock_configuration": True}
+
+
+def file_gate() -> duckdb.DuckDBPyConnection:
+    """A separate in-memory DuckDB that may read and write files. Only fixed engine code uses it, never a user query."""
+    return duckdb.connect(":memory:")
+
+
+def copy_in(con: duckdb.DuckDBPyConnection, table: str, reader) -> None:
+    """Create a session table from Arrow data (a table or a batch reader)."""
+    con.register("__incoming", reader)
+    try:
+        con.execute(f"CREATE TABLE {quote_ident(table)} AS SELECT * FROM __incoming")
+    finally:
+        con.unregister("__incoming")
 
 
 class SourceError(Exception):
@@ -75,26 +99,61 @@ def _count(con: duckdb.DuckDBPyConnection, table: str) -> int:
     return con.execute(f"SELECT count(*) FROM {quote_ident(table)}").fetchone()[0]
 
 
-def _load_csv(con, path: Path, table: str) -> str:
-    """Load a CSV and return the encoding it was read with."""
+def _read_csv(gate, path: Path, encoding: str | None):
     delim = "\t" if path.suffix.lower() == ".tsv" else None
     opts = "all_varchar=true, header=true" + (", delim='\\t'" if delim else "")
+    opts += f", encoding='{encoding}'" if encoding else ""
+    return gate.sql(f"SELECT * FROM read_csv($path, {opts})", params={"path": str(path)}).to_arrow_reader(ARROW_BATCH_ROWS)
+
+
+def _load_csv(con, path: Path, table: str) -> str:
+    """Load a CSV through the file gate and return the encoding it was read with."""
+    gate = file_gate()
     try:
-        con.execute(f"CREATE TABLE {quote_ident(table)} AS SELECT * FROM read_csv(?, {opts})", [str(path)])
-        return "utf-8"
-    except duckdb.InvalidInputException as e:
-        if "unicode" not in str(e).lower() and "utf" not in str(e).lower():
-            raise SourceError(f"{path.name} could not be read as CSV: {str(e).splitlines()[0]}") from e
-        # Not UTF-8: Latin-1 maps every byte to a character, so no byte is lost.
-        con.execute(
-            f"CREATE TABLE {quote_ident(table)} AS SELECT * FROM read_csv(?, {opts}, encoding='latin-1')",
-            [str(path)],
-        )
-        return "latin-1"
+        try:
+            copy_in(con, table, _read_csv(gate, path, None))
+            return "utf-8"
+        except duckdb.InvalidInputException as e:
+            if "unicode" not in str(e).lower() and "utf" not in str(e).lower():
+                raise SourceError(f"{path.name} could not be read as CSV: {str(e).splitlines()[0]}") from e
+            con.execute(f"DROP TABLE IF EXISTS {quote_ident(table)}")
+            # Not UTF-8: Latin-1 maps every byte to a character, so no byte is lost.
+            copy_in(con, table, _read_csv(gate, path, "latin-1"))
+            return "latin-1"
+    finally:
+        gate.close()
 
 
 def _load_parquet(con, path: Path, table: str) -> None:
-    con.execute(f"CREATE TABLE {quote_ident(table)} AS SELECT * FROM read_parquet(?)", [str(path)])
+    gate = file_gate()
+    try:
+        copy_in(con, table, gate.sql("SELECT * FROM read_parquet($path)", params={"path": str(path)})
+                .to_arrow_reader(ARROW_BATCH_ROWS))
+    finally:
+        gate.close()
+
+
+def sniff_delimiter(path: str) -> str | None:
+    """The delimiter DuckDB detects in a CSV, read through the file gate."""
+    gate = file_gate()
+    try:
+        row = gate.execute("SELECT Delimiter FROM sniff_csv(?)", [path]).fetchone()
+        return row[0] if row and len(row[0]) == 1 else None
+    except duckdb.Error:
+        return None
+    finally:
+        gate.close()
+
+
+def write_csv(con: duckdb.DuckDBPyConnection, select_sql: str, path: Path) -> None:
+    """Write the result of a fixed engine SELECT to a CSV file, through the file gate."""
+    gate = file_gate()
+    try:
+        gate.register("__outgoing", con.sql(select_sql).to_arrow_reader(ARROW_BATCH_ROWS))
+        literal = str(path).replace("'", "''")
+        gate.execute(f"COPY (SELECT * FROM __outgoing) TO '{literal}' (FORMAT csv, HEADER true)")
+    finally:
+        gate.close()
 
 
 def _excel_sheets(path: Path) -> list[tuple[str, pa.Table]]:

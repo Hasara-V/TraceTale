@@ -1,5 +1,5 @@
 {
-  "commit_before_run": "5f8126b",
+  "commit_before_run": "62d4d13",
   "date": "2026-12-30",
   "method": "cell-level detection and repair; exact text; dirty vs clean",
   "results": [
@@ -9,7 +9,7 @@
       "columns": 20,
       "cells": 20000,
       "error_cells": 509,
-      "profile_seconds": 2.69,
+      "profile_seconds": 1.78,
       "score_1_likely_error": {
         "flagged": 92,
         "correct": 92,
@@ -71,9 +71,9 @@
             "wrong_type:zip",
             "wrong_type:phone"
           ],
-          "cells_changed": 0,
+          "cells_changed": 92,
           "repaired": 0,
-          "wrong": 0,
+          "wrong": 92,
           "damaged": 0,
           "rows_deleted": 0,
           "repaired_text": "0%"
@@ -91,9 +91,9 @@
             "near_match:condition",
             "near_match:measure_name"
           ],
-          "cells_changed": 154,
+          "cells_changed": 246,
           "repaired": 154,
-          "wrong": 0,
+          "wrong": 92,
           "damaged": 0,
           "rows_deleted": 0,
           "repaired_text": "30.3%"
@@ -106,7 +106,7 @@
       "columns": 11,
       "cells": 26510,
       "error_cells": 4362,
-      "profile_seconds": 1.96,
+      "profile_seconds": 2.06,
       "score_1_likely_error": {
         "flagged": 1160,
         "correct": 1158,

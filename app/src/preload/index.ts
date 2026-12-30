@@ -21,12 +21,18 @@ export type EngineRequestName =
   | 'clean'
   | 'cleanDiscard'
   | 'cleanUndo'
+  | 'query'
+  | 'queryTables'
   | 'job'
   | 'jobCancel'
 
 const api = {
   engineStatus: (): Promise<EngineStatus | null> => ipcRenderer.invoke('engine:status'),
-  engineRequest: (name: EngineRequestName, params?: Record<string, string>, body?: { findings: string[] }): Promise<unknown> =>
+  engineRequest: (
+    name: EngineRequestName,
+    params?: Record<string, string>,
+    body?: { findings: string[] } | { sql: string }
+  ): Promise<unknown> =>
     ipcRenderer.invoke('engine:request', name, params ?? {}, body),
   // Opens a save dialog in the main process. The window never chooses or sees a path before the user does.
   saveCleaned: (tableId: string): Promise<unknown> => ipcRenderer.invoke('cleaner:save', tableId),

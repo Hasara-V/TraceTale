@@ -80,6 +80,18 @@ describe('request bodies', () => {
   })
 })
 
+describe('SQL request body', () => {
+  it('the query route takes one SQL text of limited size, nothing else', () => {
+    const query = ENGINE_ROUTES.query
+    expect(checkBody(query, { sql: 'SELECT 1' })).toEqual({ sql: 'SELECT 1' })
+    expect(checkBody(query, { sql: 'SELECT 1', path: 'C:\\x' })).toEqual({ sql: 'SELECT 1' }) // extra fields dropped
+    for (const bad of [undefined, null, {}, { sql: '' }, { sql: '   ' }, { sql: 5 }, { sql: 'x'.repeat(20_001) }, { findings: ['a'] }]) {
+      expect(checkBody(query, bad)).toBeNull()
+    }
+    expect(checkBody(ENGINE_ROUTES.clean, { sql: 'SELECT 1' })).toBeNull()
+  })
+})
+
 describe('route parameters', () => {
   it('fills in checked ids', () => {
     expect(resolveRoute('tablePreview', { tableId: 't3' })?.path).toBe('/tables/t3/preview')

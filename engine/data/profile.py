@@ -68,6 +68,10 @@ FIXES = {
 # Fixes that throw a real value away start unticked even when the finding is a likely error.
 # (A placeholder such as "N/A" is not a real value, so its fix stays ticked.)
 REMOVES_VALUE = {"wrong_type"}
+# Free text: a text column where at least this share of the filled-in values are different, so people
+# typed them rather than picking from a short list (comments, titles, names). Capitals in typed text are
+# rarely a data error, so spelling fixes there start unticked. Detection does not change.
+FREE_TEXT_DISTINCT_SHARE = 0.3
 FIX_EXAMPLES = 5
 
 
@@ -484,7 +488,16 @@ class Profiler:
                                 f"{plural(n, 'row')} {verb(n, 'has', 'have')} {b.name} before {a.name}, unlike {share_text(ok, ok + bad)} of rows",
                                 related=a.name)
 
-    def describe_fixes(self) -> None:
+    @staticmethod
+    def is_free_text(cp: ColumnProfile) -> bool:
+        present = cp.rows - cp.missing
+        return cp.inferred_type == "text" and present > 0 and cp.distinct >= FREE_TEXT_DISTINCT_SHARE * present
+
+    def describe_fixes(self, cols: list[ColumnProfile]) -> None:
+        free_text = {c.name for c in cols if self.is_free_text(c)}
+        for c in cols:
+            if c.name in free_text:
+                c.stats["free_text"] = True
         counts = {
             (kind, col): n for kind, col, n in self.con.execute(
                 "SELECT kind, col, count(DISTINCT rid) FROM __fixes WHERE tbl=? GROUP BY kind, col", [self.table]
@@ -495,6 +508,9 @@ class Profiler:
             if i.kind in FIXES and i.fix_rows:
                 i.fix = FIXES[i.kind].format(related=i.related_column or "row")
                 i.default_on = i.group == LIKELY_ERROR and i.kind not in REMOVES_VALUE
+                if i.kind == "inconsistent_spelling" and i.column in free_text:
+                    i.default_on = False
+                    i.fix += " Free-text column, so this starts unticked."
                 if i.column is not None:
                     self._fix_examples(i)
 
@@ -526,7 +542,7 @@ class Profiler:
         self.check_duplicates(cols)
         self.check_date_order(cols)
         self.check_dependencies(cols)
-        self.describe_fixes()
+        self.describe_fixes(cols)
         return TableProfile(self.table, self.rows, cols, self.issues, self.notes)
 
 

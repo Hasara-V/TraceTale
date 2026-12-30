@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from engine.agents.cleaner import explain_findings
 from engine.config import session_dir
+from engine.data.query import QueryError
 from engine.data.sandbox_output import SandboxOutputError, compare_columns, read_output
 from engine.data.workspace import Workspace, WorkspaceError
 from engine.jobs import JobManager
@@ -36,6 +37,10 @@ class CleanRequest(BaseModel):
 
 class SavePath(BaseModel):
     path: str
+
+
+class QueryRequest(BaseModel):
+    sql: str
 
 
 def create_app(
@@ -170,6 +175,26 @@ def create_app(
                 raise WorkspaceError(e.message) from e
 
         return {"job": jobs.start("explain", work, safe_errors=(WorkspaceError,)).view()}
+
+    # Advanced: one read-only SELECT. Blocked or failed queries come back as a result with ok=False.
+    @app.post("/workspace/query")
+    def query(body: QueryRequest):
+        sql = body.sql
+
+        def work(job):
+            job.set_step("Running the query")
+            cur = ws.cursor()
+            job.on_cancel(cur.interrupt)
+            try:
+                return {"ok": True, "query": ws.query(sql, cur).to_dict()}
+            except QueryError as e:
+                return {"ok": False, "kind": e.kind, "message": e.message}
+
+        return {"job": jobs.start("query", work, safe_errors=(WorkspaceError,)).view()}
+
+    @app.get("/workspace/query-tables")
+    def query_tables():
+        return {"tables": ws.query_tables()}
 
     @app.post("/workspace/joins")
     def joins():

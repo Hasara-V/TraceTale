@@ -37,6 +37,27 @@ lines.push('5,012305,IN,Springfield,3') // same ID, different values
 writeFileSync(messy, lines.join('\n') + '\n')
 const sha = (f) => createHash('sha256').update(readFileSync(f)).digest('hex')
 
+// Run SQL in the Ask tab's "Advanced: Run SQL" box and return what the Results panel shows.
+async function runSql(sql) {
+  await page.getByRole('tab', { name: 'Ask' }).click()
+  const n = await page.locator('.history-item').count()
+  await page.getByLabel('SQL query').fill(sql)
+  await page.getByRole('button', { name: 'Run query' }).click()
+  // Done when a new result is listed, or an error box appears (it is cleared when a query starts).
+  await page.waitForFunction(
+    (n) => document.querySelectorAll('.history-item').length > n || document.querySelector('[data-testid=query-error]'),
+    n, { timeout: 60_000 })
+  const error = await page.getByTestId('query-error').count()
+  if (error) return { error: (await page.getByTestId('query-error').innerText()).replace(/\s+/g, ' ') }
+  const table = page.locator('.panel.results')
+  return {
+    label: await table.getByTestId('data-label').first().innerText(),
+    note: await table.getByTestId('row-note').first().innerText(),
+    first: (await table.locator('tbody tr').first().innerText()).replace(/\s+/g, ' ').trim(),
+    warning: (await table.locator('.join-warning').count()) ? await table.locator('.join-warning').first().innerText() : ''
+  }
+}
+
 // Layout at about 1580 px and at the smallest window the app allows (900 x 560): nothing may need
 // sideways scrolling, the approve bar must not cover the last finding, and side panels must stay on screen.
 async function layout(label) {
@@ -80,6 +101,10 @@ const ok = (m) => console.log(`ok: ${m}`)
 const app = exe ? await electron.launch({ executablePath: exe }) : await electron.launch({ args: ['.'], cwd: appDir })
 const page = await app.firstWindow()
 page.on('pageerror', (e) => fail(`page error: ${e.message}`))
+// The strict window CSP must hold with charts: any violation fails the check.
+page.on('console', (m) => {
+  if (/Content Security Policy|Refused to/i.test(m.text())) fail(`CSP violation: ${m.text().slice(0, 200)}`)
+})
 await page.setViewportSize({ width: 1440, height: 900 }).catch(() => undefined)
 await page.getByText('Engine connected').waitFor({ timeout: 60_000 })
 
@@ -220,10 +245,19 @@ else fail('cleaning script missing')
 if (sha(messy) === messySha) ok('original file unchanged (same SHA-256)')
 else fail('ORIGINAL FILE CHANGED')
 if (shots) await page.screenshot({ path: path.join(shots, '5-cleaner-saved.png') })
+const cleanedQ = await runSql('SELECT count(*) AS n FROM messy_shop')
+if (cleanedQ.label === 'Cleaned data' && cleanedQ.first.endsWith('101')) ok(`query on the saved table: ${cleanedQ.label}, ${cleanedQ.first}`)
+else fail(`query on the saved table: ${JSON.stringify(cleanedQ)}`)
+await page.locator('.file-item', { hasText: 'messy_shop.csv' }).click()
+await page.getByRole('tab', { name: 'Profile' }).click()
+await page.getByText('Cleaned: using the cleaned table.').waitFor({ timeout: 60_000 })
 await layout('cleaner-saved')
 await page.getByRole('button', { name: 'Undo cleaning' }).click()
 await page.locator('.file-item', { hasText: 'messy_shop.csv' }).getByText('102 rows').waitFor({ timeout: 60_000 })
 ok('undo brings back all 102 rows')
+const afterUndo = await runSql('SELECT count(*) AS n FROM messy_shop')
+if (afterUndo.label === 'Original data' && afterUndo.first.endsWith('102')) ok(`after undo: ${afterUndo.label}, ${afterUndo.first}`)
+else fail(`after undo: ${JSON.stringify(afterUndo)}`)
 
 await page.getByRole('tab', { name: 'Joins' }).click()
 await page.locator('.join-card').first().waitFor({ timeout: 60_000 })
@@ -235,6 +269,36 @@ if (!zipNote) fail('zip join note missing')
 if (!warnings) fail('no many-to-many warning shown (Olist zip codes repeat on both sides)')
 if (shots) await page.screenshot({ path: path.join(shots, '3-joins.png') })
 await layout('joins')
+
+// 4A/4B: the read-only SQL box and the result tabs.
+const normal = await runSql('SELECT order_status, count(*) AS orders FROM olist_orders_dataset GROUP BY 1 ORDER BY 2 DESC')
+if (normal.label === 'Original data' && normal.note === 'All 8 rows of the result.' && normal.first === '1 delivered 96478') ok(`normal query: ${normal.label}; ${normal.note}; first row "${normal.first}"`)
+else fail(`normal query: ${JSON.stringify(normal)}`)
+if (shots) await page.screenshot({ path: path.join(shots, '6-query-table.png') })
+await page.locator('.panel.results').getByRole('tab', { name: 'Chart' }).click()
+await page.getByTestId('chart').locator('canvas').first().waitFor({ timeout: 10_000 })
+ok('chart drawn (canvas), with no CSP violation so far')
+if (shots) await page.screenshot({ path: path.join(shots, '7-query-chart.png') })
+await layout('ask-chart')
+await page.locator('.panel.results').getByRole('tab', { name: 'SQL' }).click()
+const sqlView = await page.locator('.sql-view').innerText()
+if (sqlView.includes('data.olist_orders_dataset') && sqlView.includes('original data')) ok('SQL tab shows the checked SQL and the table version')
+else fail('SQL tab is missing the checked SQL or the table version')
+const blocked = await runSql("SELECT * FROM read_csv('C:/Windows/win.ini')")
+if (blocked.error?.startsWith('Blocked:')) ok(`blocked query: ${blocked.error}`)
+else fail(`read_csv was not blocked: ${JSON.stringify(blocked)}`)
+const dropped = await runSql('DROP TABLE olist_orders_dataset')
+if (dropped.error?.startsWith('Blocked:')) ok(`blocked query: ${dropped.error}`)
+else fail(`DROP was not blocked: ${JSON.stringify(dropped)}`)
+const cut = await runSql('SELECT * FROM olist_orders_dataset')
+if (cut.note === 'Cut at the row limit: showing the first 1,000 of 99,441 rows. This is not the full result.') ok(`cut result: ${cut.note}`)
+else fail(`cut result note: ${JSON.stringify(cut)}`)
+const m2m = await runSql('SELECT count(*) AS joined_rows, sum(p.payment_value) AS payments FROM olist_order_items_dataset i JOIN olist_order_payments_dataset p ON i.order_id = p.order_id')
+if (m2m.warning.includes('Many-to-many')) ok(`many-to-many join: "${m2m.first}" with warning`)
+else fail(`many-to-many join had no warning: ${JSON.stringify(m2m)}`)
+if (shots) await page.screenshot({ path: path.join(shots, '8-query-many-to-many.png') })
+await page.getByRole('tab', { name: 'Ask' }).click()
+await layout('ask')
 
 const closed = app.waitForEvent('close')
 await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible())?.close())

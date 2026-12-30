@@ -24,6 +24,9 @@ from engine.data.sources import quote_ident as q
 from engine.data.text import plural, share_text, verb
 
 R = q(ROW_ID)
+# A ticked fix of this kind is not blocked by an unticked finding of the paired kind on the same cell:
+# both describe the same problem, and "Unusual format" has no fix of its own, so it could never be unlocked.
+SAME_PROBLEM = {("wrong_type", "pattern")}
 # When two ticked findings want to change the same cell, the first in this list wins.
 PRIORITY = ["placeholder_missing", "wrong_type", "near_match", "inconsistent_spelling", "dependency"]
 ROW_DROP_WARNING = 0.2
@@ -87,6 +90,12 @@ class Work:
             con.execute(f"DROP TABLE IF EXISTS {getattr(self, n)}")
 
 
+def _blocks(fix_kind: str, protect_kind: str) -> str:
+    """SQL: true when a protecting finding blocks a fix. All pairs block except SAME_PROBLEM."""
+    pairs = " OR ".join(f"({fix_kind} = '{a}' AND {protect_kind} = '{b}')" for a, b in SAME_PROBLEM)
+    return f"NOT ({pairs})"
+
+
 def _register(con: duckdb.DuckDBPyConnection, name: str, rows: list[tuple], schema: list[tuple[str, pa.DataType]]) -> None:
     cols = list(zip(*rows)) if rows else [[] for _ in schema]
     con.register(name, pa.table({n: pa.array(list(c), t) for (n, t), c in zip(schema, cols)}))
@@ -127,7 +136,8 @@ def build_candidate(con: duckdb.DuckDBPyConnection, table: str, profile: TablePr
     try:
         con.execute(
             f"""CREATE OR REPLACE TABLE {w.protected} AS
-                SELECT DISTINCT f.rid, f.col FROM __flags f JOIN __unticked_v u ON f.kind = u.kind AND f.col = u.col
+                SELECT DISTINCT f.rid, f.col, f.kind FROM __flags f
+                JOIN __unticked_v u ON f.kind = u.kind AND f.col = u.col
                 WHERE f.tbl = ?""", [table])
         con.execute(
             f"""CREATE OR REPLACE TABLE {w.proposed} AS
@@ -146,7 +156,8 @@ def build_candidate(con: duckdb.DuckDBPyConnection, table: str, profile: TablePr
         f"""CREATE OR REPLACE TABLE {w.usable} AS
             SELECT p.* FROM {w.proposed} p
             WHERE NOT EXISTS (SELECT 1 FROM {w.disagree} d WHERE d.rid = p.rid AND d.col = p.col AND d.kind = p.kind)
-              AND NOT EXISTS (SELECT 1 FROM {w.protected} x WHERE x.rid = p.rid AND x.col = p.col)""")
+              AND NOT EXISTS (SELECT 1 FROM {w.protected} x WHERE x.rid = p.rid AND x.col = p.col
+                                AND {_blocks('p.kind', 'x.kind')})""")
     con.execute(
         f"""CREATE OR REPLACE TABLE {w.edits} AS
             SELECT rid, col, arg_min_null(new_value, prio) AS new_value, arg_min(kind, prio) AS kind
@@ -195,9 +206,9 @@ def verify(con: duckdb.DuckDBPyConnection, table: str, cand: str) -> None:
                 FROM {q(table)} o JOIN {q(cand)} n ON o.{R} = n.{R} WHERE o.{c} IS DISTINCT FROM n.{c}""", [name])
     unapproved, protected = con.execute(
         f"""SELECT count(*) FILTER (WHERE e.rid IS NULL OR d.after IS DISTINCT FROM e.new_value),
-                   count(*) FILTER (WHERE x.rid IS NOT NULL)
-            FROM {w.diff} d LEFT JOIN {w.edits} e ON e.rid = d.rid AND e.col = d.col
-            LEFT JOIN {w.protected} x ON x.rid = d.rid AND x.col = d.col""").fetchone()
+                   count(*) FILTER (WHERE EXISTS (SELECT 1 FROM {w.protected} x WHERE x.rid = d.rid AND x.col = d.col
+                                                  AND (e.kind IS NULL OR {_blocks('e.kind', 'x.kind')})))
+            FROM {w.diff} d LEFT JOIN {w.edits} e ON e.rid = d.rid AND e.col = d.col""").fetchone()
     if unapproved or protected:
         raise CleanerError(
             f"{plural(unapproved + protected, 'cell')} would change without approval "
@@ -221,7 +232,8 @@ def _summary(con, table: str, cand: str, chosen: list[str], picked, columns, w: 
             fr.protected, fr.disagree, fr.taken = con.execute(
                 f"""SELECT
                       (SELECT count(DISTINCT rid) FROM {w.proposed} p WHERE p.kind = $1 AND p.col = $2
-                         AND EXISTS (SELECT 1 FROM {w.protected} x WHERE x.rid = p.rid AND x.col = p.col)),
+                         AND EXISTS (SELECT 1 FROM {w.protected} x WHERE x.rid = p.rid AND x.col = p.col
+                                     AND {_blocks('p.kind', 'x.kind')})),
                       (SELECT count(*) FROM {w.disagree} WHERE kind = $1 AND col = $2),
                       (SELECT count(DISTINCT u.rid) FROM {w.usable} u JOIN {w.edits} e USING (rid, col)
                          WHERE u.kind = $1 AND u.col = $2 AND e.kind <> $1)""",

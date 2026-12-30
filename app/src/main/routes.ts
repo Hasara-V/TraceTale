@@ -5,7 +5,7 @@ export interface EngineRoute {
   method: 'GET' | 'POST' | 'DELETE'
   path: string // may contain :tableId or :jobId
   timeoutMs: number
-  body?: 'findings' // the only request body the window may send: ticked finding ids
+  body?: 'findings' | 'sql' // the only request bodies the window may send: ticked finding ids, or one SQL text
 }
 
 export const ENGINE_ROUTES = {
@@ -21,6 +21,8 @@ export const ENGINE_ROUTES = {
   clean: { method: 'POST', path: '/tables/:tableId/clean', timeoutMs: 10_000, body: 'findings' },
   cleanDiscard: { method: 'POST', path: '/tables/:tableId/clean/discard', timeoutMs: 10_000 },
   cleanUndo: { method: 'POST', path: '/tables/:tableId/clean/undo', timeoutMs: 30_000 },
+  query: { method: 'POST', path: '/workspace/query', timeoutMs: 10_000, body: 'sql' },
+  queryTables: { method: 'GET', path: '/workspace/query-tables', timeoutMs: 30_000 },
   job: { method: 'GET', path: '/jobs/:jobId', timeoutMs: 10_000 },
   jobCancel: { method: 'POST', path: '/jobs/:jobId/cancel', timeoutMs: 10_000 }
 } as const satisfies Record<string, EngineRoute>
@@ -48,10 +50,16 @@ export function resolveRoute(name: unknown, params: unknown = {}): EngineRoute |
 
 const MAX_FINDINGS = 200
 const MAX_FINDING_ID = 1_000
+const MAX_SQL_CHARS = 20_000 // the engine checks the SQL itself; this only bounds the size
 
 /** Check a request body from the window. Returns the body to send, or null to refuse the request. */
 export function checkBody(route: EngineRoute, body: unknown): unknown {
   if (!route.body) return body === undefined || body === null ? undefined : null
+  if (route.body === 'sql') {
+    const sql = body && typeof body === 'object' ? (body as { sql?: unknown }).sql : undefined
+    if (typeof sql !== 'string' || !sql.trim() || sql.length > MAX_SQL_CHARS) return null
+    return { sql }
+  }
   if (!body || typeof body !== 'object' || !Array.isArray((body as { findings?: unknown }).findings)) return null
   const findings = (body as { findings: unknown[] }).findings
   if (findings.length > MAX_FINDINGS) return null

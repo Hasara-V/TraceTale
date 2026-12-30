@@ -123,6 +123,46 @@ export interface Explanation {
   note: string | null
 }
 
+export interface TableUse {
+  name: string
+  table_id: string
+  display_name: string
+  version: 'original' | 'cleaned'
+  cleaned_steps: number
+}
+
+export interface QueryRecord {
+  id: string
+  sql: string
+  executed_sql: string
+  columns: string[]
+  types: string[]
+  rows: (string | number | boolean | null)[][]
+  shown_rows: number
+  truncated: boolean
+  total_rows: number | null
+  row_limit: number
+  ms: number
+  tables: TableUse[]
+  data_label: string
+  row_note: string
+  warnings: string[]
+  created: string
+}
+
+export type QueryOutcome = { ok: true; query: QueryRecord } | { ok: false; kind: string; message: string }
+
+export interface QueryTable {
+  name: string
+  table_id: string
+  display_name: string
+  version: 'original' | 'cleaned'
+  columns: { name: string; type: string }[]
+}
+
+const NUMERIC = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|FLOAT|DOUBLE|DECIMAL)/
+export const isNumericType = (t: string): boolean => NUMERIC.test(t)
+
 export interface Job<T = unknown> {
   id: string
   kind: string
@@ -147,7 +187,7 @@ function isFailure(x: unknown): x is Failure {
 export async function call<T>(
   name: Parameters<typeof window.tracetale.engineRequest>[0],
   params?: Record<string, string>,
-  body?: { findings: string[] }
+  body?: { findings: string[] } | { sql: string }
 ): Promise<T> {
   const res = await bridge().engineRequest(name, params, body)
   if (isFailure(res)) throw new Error(res.message)

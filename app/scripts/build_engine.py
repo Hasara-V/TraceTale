@@ -32,6 +32,8 @@ def main() -> int:
         "--paths", str(REPO),
         "--exclude-module", "tkinter",
         "--exclude-module", "pytest",
+        # sqlglot loads its SQL dialects by name at run time, which PyInstaller cannot see.
+        "--collect-submodules", "sqlglot.dialects",
         # Polars (156 MB) is only referenced by fastexcel's optional to_polars(); the engine
         # reads Excel straight to Arrow. Add it back when a stage really uses Polars.
         "--exclude-module", "polars",

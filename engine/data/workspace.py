@@ -22,7 +22,8 @@ from engine.data.cleaner import CleanerError, CleanResult, Work, all_changes, bu
 from engine.data.cleaning_script import make_script
 from engine.data.joins import suggest_joins
 from engine.data.profile import TableProfile, profile_table
-from engine.data.sources import ROW_ID, LoadedTable, SourceError, load_file
+from engine.data.query import QueryError, QueryRecord, build_views, run_query
+from engine.data.sources import LOCKED_CONFIG, ROW_ID, LoadedTable, SourceError, load_file, sniff_delimiter, write_csv
 from engine.data.sources import quote_ident as q
 
 PREVIEW_ROWS = 100
@@ -63,12 +64,16 @@ class Workspace:
         folder.mkdir(parents=True, exist_ok=True)
         _remove_stale_sessions(folder)
         self.path = folder / f"session-{uuid.uuid4().hex[:12]}.duckdb"
-        self.con = duckdb.connect(str(self.path))
+        self.con = duckdb.connect(str(self.path), config=LOCKED_CONFIG)  # no file or network access
         self.lock = threading.RLock()  # one writer at a time; reads use their own cursors
         self.tables: dict[str, TableInfo] = {}
         self.profiles: dict[str, TableProfile] = {}
         self.candidates: dict[str, Candidate] = {}
         self.history: dict[str, list[str]] = {}  # earlier versions of a cleaned table, oldest first
+        self.queries: list[QueryRecord] = []  # every query run this session, with the table versions it used
+        self._views_key: tuple | None = None
+        self._names: dict[str, str] = {}
+        self._query_ids = itertools.count(1)
         self._ids = itertools.count(1)
 
     def cursor(self) -> duckdb.DuckDBPyConnection:
@@ -150,6 +155,37 @@ class Workspace:
         names = {t.id: t.display_name for t in self.tables.values()}
         return [s.to_dict() for s in suggest_joins(self.cursor(), names)]
 
+    # ---------------------------------------------------------------- queries
+
+    def _views(self) -> dict[str, str]:
+        """Rebuild the query views when tables, versions or profiles changed. Returns friendly name -> table id."""
+        key = tuple(sorted((t.id, t.cleaned, t.rows, t.id in self.profiles) for t in self.tables.values()))
+        with self.lock:
+            if key != self._views_key:
+                self._names = build_views(self.cursor(), self.tables, self.profiles)
+                self._views_key = key
+            return dict(self._names)
+
+    def query_tables(self) -> list[dict]:
+        names = self._views()
+        cur = self.cursor()
+        out = []
+        for name, tid in names.items():
+            cols = cur.execute(f"DESCRIBE data.{q(name)}").fetchall()
+            info = self.tables[tid]
+            out.append({"name": name, "table_id": tid, "display_name": info.display_name,
+                        "version": "cleaned" if info.cleaned else "original",
+                        "columns": [{"name": c[0], "type": str(c[1])} for c in cols]})
+        return out
+
+    def query(self, sql: str, cur: duckdb.DuckDBPyConnection | None = None, **limits) -> QueryRecord:
+        """Run one checked, read-only SELECT. Raises QueryError with a message that is safe to show."""
+        names = self._views()
+        record = run_query(cur or self.cursor(), sql, names, self.tables, f"q{next(self._query_ids)}", **limits)
+        self.queries.append(record)
+        del self.queries[:-200]
+        return record
+
     # ---------------------------------------------------------------- cleaning
 
     def clean(self, table_id: str, finding_ids: list[str]) -> dict:
@@ -197,12 +233,8 @@ class Workspace:
         with self.lock:
             cur = self.cursor()
             tmp = out.with_name(f".{out.name}.{uuid.uuid4().hex[:8]}.part")
-            literal = str(tmp).replace("'", "''")
             try:
-                cur.execute(
-                    f"COPY (SELECT * EXCLUDE ({q(ROW_ID)}) FROM {q(cand.result.candidate)} ORDER BY {q(ROW_ID)}) "
-                    f"TO '{literal}' (FORMAT csv, HEADER true)"
-                )
+                write_csv(cur, f"SELECT * EXCLUDE ({q(ROW_ID)}) FROM {q(cand.result.candidate)} ORDER BY {q(ROW_ID)}", tmp)
                 os.replace(tmp, out)
             except (duckdb.Error, OSError) as e:
                 tmp.unlink(missing_ok=True)
@@ -247,11 +279,7 @@ class Workspace:
     def _delimiter(self, info: TableInfo) -> str:
         if Path(info.source_path).suffix.lower() not in (".csv", ".tsv", ".txt"):
             return ","
-        try:
-            row = self.cursor().execute("SELECT Delimiter FROM sniff_csv(?)", [info.source_path]).fetchone()
-            return row[0] if row and len(row[0]) == 1 else ","
-        except duckdb.Error:
-            return ","
+        return sniff_delimiter(info.source_path) or ","
 
     # ---------------------------------------------------------------- sandbox
 

@@ -458,3 +458,48 @@ def test_praise_check_for_flagged_values(text, hidden):
     fact = {"flagged_values": ["12.0 OZ."],
             "proposed_changes": [{"flagged value": "12.0 OZ.", "proposed value": "12.0 oz.", "rows": 3}]}
     assert (praises_flagged_value(text, fact) is not None) is hidden
+
+
+# ------------------------------------------------------------------ Stage 4 small fixes
+
+
+def test_spelling_fixes_in_free_text_columns_start_unticked(ws, tmp_path):
+    rows = [["comment", "status"]]
+    rows += [[f"Arrived on day {i}, all fine", "delivered"] for i in range(40)]
+    rows += [["Great", "delivered"]] * 10 + [["great", "Delivered"]]
+    t, prof = profiled(ws, write_csv(tmp_path / "reviews.csv", rows))
+    found = {i.id: i for i in prof.issues}
+    assert found["inconsistent_spelling:comment"].default_on is False  # 42 of 51 values differ: free text
+    assert "Free-text column" in found["inconsistent_spelling:comment"].fix
+    assert found["inconsistent_spelling:status"].default_on is True  # a short list of values
+    assert found["inconsistent_spelling:comment"].count == 1  # detection unchanged
+
+
+@pytest.fixture
+def zips(tmp_path):
+    rows = [["city", "zip"]]
+    for i in range(30):
+        rows += [[f"c{i}", f"0{10000 + i}"]] * 3
+    rows.append(["c0", "0123x"])  # wrong type + unusual format + breaks city -> zip (worth checking)
+    rows += [["cx", "5555x"]] * 2  # wrong type + unusual format only
+    return write_csv(tmp_path / "zips.csv", rows)
+
+
+def test_ticking_wrong_type_is_not_blocked_by_unusual_format(ws, zips):
+    t, prof = profiled(ws, zips)
+    found = {i.id for i in prof.issues}
+    assert {"wrong_type:zip", "pattern:zip", "dependency:zip"} <= found
+    res = ws.clean(t.id, ["wrong_type:zip"])
+    [fr] = res["findings"]
+    changed = {(e["row"], e["before"]) for e in fr["examples"]}
+    assert changed == {(92, "5555x"), (93, "5555x")}  # unusual format no longer blocks the same cell
+    assert fr["protected"] == 1  # the cell that also breaks the city -> zip rule stays protected
+
+
+def test_unusual_format_still_protects_against_other_fixes(ws):
+    from engine.data.cleaner import _blocks
+
+    con = ws.cursor()
+    assert con.execute(f"SELECT {_blocks(repr('wrong_type'), repr('pattern'))}").fetchone()[0] is False
+    for fix, protect in [("inconsistent_spelling", "pattern"), ("wrong_type", "dependency"), ("near_match", "pattern")]:
+        assert con.execute(f"SELECT {_blocks(repr(fix), repr(protect))}").fetchone()[0] is True

@@ -7,11 +7,15 @@ import {
   Job,
   JoinSuggestion,
   Preview,
+  QueryOutcome,
+  QueryRecord,
+  QueryTable,
   SaveResult,
   TableInfo,
   TableProfile,
   waitForJob
 } from './api'
+import { AskView, QueryChartView, QuerySqlView, QueryTableView } from './ask'
 import { FilePanel, JobList, JoinsView, Overview, PreviewTable, ProfileView, Splitter } from './components'
 
 interface TestResult {
@@ -26,7 +30,14 @@ interface LoadResult {
   errors: string[]
 }
 
-type Tab = 'overview' | 'profile' | 'joins'
+type Tab = 'overview' | 'profile' | 'joins' | 'ask'
+type ResultTab = 'preview' | 'table' | 'chart' | 'sql'
+const RESULT_TABS: [ResultTab, string][] = [
+  ['preview', 'Preview'],
+  ['table', 'Table'],
+  ['chart', 'Chart'],
+  ['sql', 'SQL']
+]
 
 const STATUS_LABELS: Record<EngineStatus['state'], string> = {
   starting: 'Starting…',
@@ -67,6 +78,12 @@ export default function App(): React.JSX.Element {
   const [explanations, setExplanations] = useState<Record<string, Record<string, Explanation>>>({})
   const [explainJobs, setExplainJobs] = useState<Record<string, Job>>({})
   const [cleanBusy, setCleanBusy] = useState(false)
+  const [queryTables, setQueryTables] = useState<QueryTable[]>([])
+  const [queries, setQueries] = useState<QueryRecord[]>([])
+  const [shownQuery, setShownQuery] = useState<QueryRecord | undefined>()
+  const [queryJob, setQueryJob] = useState<Job | undefined>()
+  const [queryError, setQueryError] = useState<{ kind: string; message: string } | undefined>()
+  const [resultTab, setResultTab] = useState<ResultTab>('preview')
   const [jobs, setJobs] = useState<Record<string, Job>>({})
   const [messages, setMessages] = useState<string[]>([])
   const [testing, setTesting] = useState(false)
@@ -92,6 +109,42 @@ export default function App(): React.JSX.Element {
     void window.tracetale.engineStatus().then((s) => s && setStatus(s))
     return off
   }, [])
+
+  // ---------------------------------------------------------------- queries
+
+  // Table names, columns and versions for the SQL box. Refreshed when tables, versions or profiles change.
+  const profileKeys = Object.keys(profiles).sort().join(',')
+  const tableKey = tables.map((t) => `${t.id}:${t.cleaned}:${t.rows}`).join(',')
+  useEffect(() => {
+    if (!connected) return
+    call<{ tables: QueryTable[] }>('queryTables')
+      .then((r) => setQueryTables(r.tables))
+      .catch(() => undefined)
+  }, [connected, tableKey, profileKeys])
+
+  async function runQuery(sql: string): Promise<void> {
+    setQueryError(undefined)
+    try {
+      const { job } = await call<{ job: Job<QueryOutcome> }>('query', undefined, { sql })
+      const done = await waitForJob(job, (j) => {
+        track(j)
+        setQueryJob(j)
+      })
+      if (done.state === 'failed') setQueryError({ kind: 'error', message: done.error ?? 'The query failed.' })
+      if (done.state === 'cancelled') setQueryError({ kind: 'timeout', message: 'The query was stopped.' })
+      const out = done.result
+      if (!out) return
+      if (!out.ok) {
+        setQueryError({ kind: out.kind, message: out.message })
+        return
+      }
+      setQueries((all) => [...all, out.query])
+      setShownQuery(out.query)
+      setResultTab('table')
+    } catch (err) {
+      setQueryError({ kind: 'error', message: (err as Error).message })
+    }
+  }
 
   const refreshTables = useCallback(async () => {
     const res = await call<{ tables: TableInfo[] }>('workspace')
@@ -339,14 +392,27 @@ export default function App(): React.JSX.Element {
 
       <main className="panel work" aria-label="Work area">
         <div className="tabs" role="tablist">
-          {(['overview', 'profile', 'joins'] as Tab[]).map((t) => (
+          {(['overview', 'profile', 'joins', 'ask'] as Tab[]).map((t) => (
             <button key={t} role="tab" aria-selected={tab === t} className={`tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
-              {{ overview: 'Overview', profile: 'Profile', joins: 'Joins' }[t]}
+              {{ overview: 'Overview', profile: 'Profile', joins: 'Joins', ask: 'Ask' }[t]}
             </button>
           ))}
           {current && <span className="tab-context muted small">{current.display_name}</span>}
         </div>
-        {!current && tab !== 'joins' ? (
+        {tab === 'ask' ? (
+          <AskView
+            tables={queryTables}
+            history={queries}
+            job={queryJob}
+            error={queryError}
+            onRun={(sql) => void runQuery(sql)}
+            onShow={(q) => {
+              setShownQuery(q)
+              setResultTab('table')
+            }}
+            shown={shownQuery?.id}
+          />
+        ) : !current && tab !== 'joins' ? (
           <div className="view center empty-state">
             <h2>Start by adding data</h2>
             <p className="muted">Drop CSV, Excel, Parquet or SQLite files on the left, or use “Add files…”.</p>
@@ -383,8 +449,30 @@ export default function App(): React.JSX.Element {
         <div className="panel-head">
           <h2>Results</h2>
         </div>
+        <div className="tabs result-tabs" role="tablist" aria-label="Result views">
+          {RESULT_TABS.map(([t, label]) => (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={resultTab === t}
+              className={`tab ${resultTab === t ? 'active' : ''}`}
+              onClick={() => setResultTab(t)}
+              disabled={t !== 'preview' && !shownQuery}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <JobList jobs={running} onStop={stop} />
-        <PreviewTable preview={selected ? previews[selected] : undefined} cleaned={(current?.cleaned ?? 0) > 0} />
+        {resultTab === 'preview' || !shownQuery ? (
+          <PreviewTable preview={selected ? previews[selected] : undefined} cleaned={(current?.cleaned ?? 0) > 0} />
+        ) : resultTab === 'table' ? (
+          <QueryTableView q={shownQuery} />
+        ) : resultTab === 'chart' ? (
+          <QueryChartView q={shownQuery} />
+        ) : (
+          <QuerySqlView q={shownQuery} />
+        )}
       </aside>
     </div>
   )

@@ -957,3 +957,220 @@ button:focus-visible,
 .before-after {
   min-width: 0;
 }
+
+/* ------------------------------------------------------------ ask and query results */
+
+.ask-question {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.text-input,
+.sql-input {
+  font: inherit;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.text-input:disabled {
+  background: var(--surface-2);
+}
+
+.sql-input {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  min-height: 110px;
+  resize: vertical;
+}
+
+.advanced {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.advanced summary {
+  cursor: pointer;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.seg {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.query-error {
+  padding: 6px 10px;
+  border-radius: 4px;
+  color: var(--error);
+  background: var(--error-bg);
+  overflow-wrap: anywhere;
+}
+
+.table-names {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.table-name summary {
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.col-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 2px 0 6px 18px;
+}
+
+.link {
+  font: inherit;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--brand-2);
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.data-label {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.data-label.original {
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.data-label.cleaned {
+  color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.result-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.result-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.row-note {
+  margin: 0;
+}
+
+.row-note.cut {
+  color: var(--warn);
+  background: var(--warn-bg);
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history h3 {
+  font-size: 14px;
+  margin: 4px 0 6px;
+}
+
+.history-item {
+  font: inherit;
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.history-item.selected {
+  border-color: var(--brand-2);
+}
+
+.history-sql {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-tabs {
+  padding: 0 12px;
+}
+
+.result-tabs .tab:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sql-view h4 {
+  font-size: 12.5px;
+  margin: 10px 0 4px;
+  color: var(--muted);
+}
+
+.sql-block {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chart-box {
+  width: 100%;
+  height: 320px;
+}
+
+.history-item .data-label {
+  align-self: flex-start;
+}

@@ -8,3 +8,4 @@ polars==2.2.0
 pyarrow==27.0.0
 fastexcel==0.22.0
 pandera==0.37.1
+sqlglot==30.41.0
