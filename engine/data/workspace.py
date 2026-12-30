@@ -45,6 +45,7 @@ class TableInfo:
     encoding: str | None = None
     cleaned: int = 0  # saved cleaning steps; the workspace uses the cleaned table
     saved_path: str | None = None  # where the last cleaned copy was saved
+    version_id: str = "original"  # never reused: a new cleaning gets a new id, undo brings the old one back
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -70,6 +71,10 @@ class Workspace:
         self.profiles: dict[str, TableProfile] = {}
         self.candidates: dict[str, Candidate] = {}
         self.history: dict[str, list[str]] = {}  # earlier versions of a cleaned table, oldest first
+        self.version_ids: dict[str, list[str]] = {}  # version ids of those earlier versions
+        self.asks: dict = {}  # 4C: questions asked this session (agents.storyteller.AskRecord)
+        self._ask_ids = itertools.count(1)
+        self._context: tuple | None = None  # (views key, schema card) for the Storyteller
         self.queries: list[QueryRecord] = []  # every query run this session, with the table versions it used
         self._views_key: tuple | None = None
         self._names: dict[str, str] = {}
@@ -178,6 +183,14 @@ class Workspace:
                         "columns": [{"name": c[0], "type": str(c[1])} for c in cols]})
         return out
 
+    def names(self) -> dict[str, str]:
+        """Friendly SQL name -> table id, with the query views up to date."""
+        return self._views()
+
+    def views_key(self) -> tuple | None:
+        self._views()
+        return self._views_key
+
     def query(self, sql: str, cur: duckdb.DuckDBPyConnection | None = None, **limits) -> QueryRecord:
         """Run one checked, read-only SELECT. Raises QueryError with a message that is safe to show."""
         names = self._views()
@@ -255,6 +268,8 @@ class Workspace:
             info.rows = cand.result.rows_after
             info.cleaned += 1
             info.saved_path = str(out)
+            self.version_ids.setdefault(table_id, []).append(info.version_id)
+            info.version_id = f"cleaned-{uuid.uuid4().hex[:10]}"
             return {"ok": True, "path": str(out), "script_path": str(script_path),
                     "script_renamed": script_path.name != out.stem + ".cleaning.py", "table": info.to_dict()}
 
@@ -272,6 +287,7 @@ class Workspace:
             self.profiles.pop(table_id, None)
             info.rows = cur.execute(f"SELECT count(*) FROM {q(table_id)}").fetchone()[0]
             info.cleaned -= 1
+            info.version_id = self.version_ids[table_id].pop()
             if not info.cleaned:
                 info.saved_path = None
             return {"ok": True, "table": info.to_dict()}

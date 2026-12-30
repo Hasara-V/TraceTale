@@ -12,12 +12,13 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from engine.agents.cleaner import explain_findings
-from engine.config import session_dir
+from engine.agents.storyteller import MAX_QUESTION, Storyteller, check_question, schema_card
+from engine.config import cache_dir, session_dir
 from engine.data.query import QueryError
 from engine.data.sandbox_output import SandboxOutputError, compare_columns, read_output
 from engine.data.workspace import Workspace, WorkspaceError
 from engine.jobs import JobManager
-from engine.llm import LLM, LLMError, get_llm
+from engine.llm import LLM, KeyedCache, LLMError, get_llm
 
 VERSION = "0.1.0"
 TEST_PROMPT = "Reply with the single word OK."
@@ -41,6 +42,16 @@ class SavePath(BaseModel):
 
 class QueryRequest(BaseModel):
     sql: str
+
+
+class Clarification(BaseModel):
+    question: str
+    answer: str
+
+
+class AskRequest(BaseModel):
+    question: str
+    clarification: Clarification | None = None
 
 
 def create_app(
@@ -187,6 +198,53 @@ def create_app(
             job.on_cancel(cur.interrupt)
             try:
                 return {"ok": True, "query": ws.query(sql, cur).to_dict()}
+            except QueryError as e:
+                return {"ok": False, "kind": e.kind, "message": e.message}
+
+        return {"job": jobs.start("query", work, safe_errors=(WorkspaceError,)).view()}
+
+    # 4C: a question becomes a plan and one SELECT. Rows left out wait for approval (ask/{id}/run).
+    @app.get("/workspace/ask-context")
+    def ask_context():
+        return {"card": schema_card(ws), "max_question": MAX_QUESTION}
+
+    @app.post("/workspace/ask")
+    def ask(body: AskRequest):
+        try:
+            question = check_question(body.question)
+        except ValueError as e:
+            raise WorkspaceError(str(e)) from e
+        clar = None
+        if body.clarification:
+            clar = {"question": body.clarification.question[:500], "answer": body.clarification.answer[:500]}
+
+        def work(job):
+            job.set_step("Asking the AI for a plan and SQL")
+            cur = ws.cursor()
+            job.on_cancel(cur.interrupt)
+            try:
+                teller = Storyteller(ws, llm_factory(use_cache=False), KeyedCache(cache_dir() / "ask"))
+                return {"ok": True, "ask": teller.ask(question, clar, cur).to_dict()}
+            except LLMError as e:
+                return {"ok": False, "kind": "ai", "message": e.message}
+            except QueryError as e:
+                return {"ok": False, "kind": e.kind, "message": e.message}
+
+        return {"job": jobs.start("ask", work, safe_errors=(WorkspaceError,)).view()}
+
+    @app.post("/workspace/ask/{ask_id}/run")
+    def ask_run(ask_id: str):
+        rec = ws.asks.get(ask_id)
+        if not rec:
+            raise WorkspaceError("That question is not in this session.")
+
+        def work(job):
+            job.set_step("Running the approved plan")
+            cur = ws.cursor()
+            job.on_cancel(cur.interrupt)
+            try:
+                rec.approved = True
+                return {"ok": True, "ask": Storyteller(ws, None, None).run(rec, cur).to_dict()}
             except QueryError as e:
                 return {"ok": False, "kind": e.kind, "message": e.message}
 

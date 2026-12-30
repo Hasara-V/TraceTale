@@ -9,6 +9,30 @@ from pathlib import Path
 from engine.llm.base import LLM
 
 
+class KeyedCache:
+    """Saved answers looked up by an explicit key (for example model, question and table versions)."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+
+    def _path(self, key: dict) -> Path:
+        text = json.dumps(key, sort_keys=True, ensure_ascii=False)
+        return self.folder / f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}.json"
+
+    def get(self, key: dict) -> str | None:
+        path = self._path(key)
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))["answer"]
+
+    def put(self, key: dict, answer: str) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self._path(key)
+        tmp = path.with_suffix(".part")
+        tmp.write_text(json.dumps({"key": key, "answer": answer}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+
+
 class CachedLLM:
     def __init__(self, inner: LLM, folder: Path) -> None:
         self.inner = inner

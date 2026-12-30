@@ -139,6 +139,57 @@ def test_many_to_many_joins_are_warned_about(ws, shop):
     assert using.warnings
 
 
+@pytest.mark.parametrize("label,sql", [
+    ("inside a CTE", "WITH j AS (SELECT i.product FROM items i JOIN tags t ON i.product = t.product) "
+                     "SELECT count(*) FROM j"),
+    ("CTE joined to a table", "WITH i AS (SELECT * FROM items) SELECT count(*) FROM i JOIN tags USING (product)"),
+    ("inside a subquery", "SELECT count(*) FROM (SELECT t.tag FROM items i JOIN tags t ON i.product = t.product) x"),
+    ("in a WHERE subquery", "SELECT count(*) FROM orders WHERE order_id IN "
+                            "(SELECT i.order_id FROM items i JOIN tags t ON i.product = t.product)"),
+    ("comma join", "SELECT count(*) FROM items i, tags t WHERE i.product = t.product"),
+])
+def test_many_to_many_joins_inside_ctes_and_subqueries(ws, shop, label, sql):
+    r = ws.query(sql)
+    assert any(w.startswith("Many-to-many join") for w in r.warnings), (label, r.warnings)
+
+
+def test_a_cte_that_combines_rows_per_key_first_is_not_warned(ws, shop):
+    r = ws.query("WITH per AS (SELECT product, count(*) AS n FROM items GROUP BY product) "
+                 "SELECT sum(per.n) FROM per JOIN tags t ON per.product = t.product")
+    assert not any(w.startswith("Many-to-many") for w in r.warnings)
+
+
+def test_one_to_many_join_that_sums_the_one_side_is_warned(ws, shop):
+    # Each order repeats once per item, so its amount is added several times.
+    r = ws.query("SELECT sum(o.amount) AS total FROM orders o JOIN items i ON o.order_id = i.order_id")
+    assert len(r.warnings) == 1 and r.warnings[0].startswith("One-to-many join: each orders row repeats")
+    assert "sum(o.amount)" in r.warnings[0]
+    for sql in ["SELECT avg(o.amount) FROM orders o JOIN items i USING (order_id)",
+                "SELECT count(o.zip) FROM orders o JOIN items i USING (order_id)",
+                # summed by an outer SELECT that reads the joined rows
+                "WITH j AS (SELECT o.amount FROM orders o JOIN items i ON o.order_id = i.order_id) "
+                "SELECT sum(amount) FROM j",
+                "SELECT sum(x.amount) FROM (SELECT o.amount, i.product FROM orders o JOIN items i "
+                "ON o.order_id = i.order_id) x"]:
+        assert any(w.startswith("One-to-many") for w in ws.query(sql).warnings), sql
+
+
+def test_one_to_many_joins_that_are_safe_are_not_warned(ws, shop):
+    for sql in ["SELECT count(*) FROM orders o JOIN items i ON o.order_id = i.order_id",  # counts the items
+                "SELECT count(DISTINCT o.order_id) FROM orders o JOIN items i USING (order_id)",
+                "SELECT i.product, count(i.order_id) FROM orders o JOIN items i USING (order_id) GROUP BY 1"]:
+        assert ws.query(sql).warnings == [], sql
+
+
+def test_joins_that_cannot_be_checked_say_so(ws, shop):
+    for sql in ["SELECT count(*) FROM items i JOIN tags t ON lower(i.product) = t.product",
+                "SELECT count(*) FROM items i JOIN tags t ON i.product < t.product",
+                "SELECT count(*) FROM items CROSS JOIN tags"]:
+        w = ws.query(sql).warnings
+        assert w and w[0].startswith("This join could not be checked"), sql
+    assert ws.query("SELECT count(*) FROM orders").warnings == []  # no join, nothing to say
+
+
 def test_every_query_records_original_or_cleaned(ws, shop, tmp_path):
     t = next(t for t in ws.tables.values() if t.display_name == "items.csv")
     assert ws.query("SELECT count(*) FROM items").data_label == "Original data"

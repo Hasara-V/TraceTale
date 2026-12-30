@@ -9,6 +9,11 @@ export interface EngineStatus {
   message: string
 }
 
+export interface AskBody {
+  question: string
+  clarification?: { question: string; answer: string }
+}
+
 export type EngineRequestName =
   | 'health'
   | 'llmTest'
@@ -23,6 +28,9 @@ export type EngineRequestName =
   | 'cleanUndo'
   | 'query'
   | 'queryTables'
+  | 'ask'
+  | 'askRun'
+  | 'askContext'
   | 'job'
   | 'jobCancel'
 
@@ -31,7 +39,7 @@ const api = {
   engineRequest: (
     name: EngineRequestName,
     params?: Record<string, string>,
-    body?: { findings: string[] } | { sql: string }
+    body?: { findings: string[] } | { sql: string } | AskBody
   ): Promise<unknown> =>
     ipcRenderer.invoke('engine:request', name, params ?? {}, body),
   // Opens a save dialog in the main process. The window never chooses or sees a path before the user does.

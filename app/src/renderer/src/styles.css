@@ -1174,3 +1174,110 @@ button:focus-visible,
 .history-item .data-label {
   align-self: flex-start;
 }
+
+/* ------------------------------------------------------------ 4C questions and plans */
+
+.ask-row {
+  flex-wrap: nowrap;
+}
+
+.ask-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sent summary,
+.plan-sql summary,
+.ask-card details summary {
+  cursor: pointer;
+}
+
+.sent-json {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.ask-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  margin: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--surface);
+}
+
+.ask-q {
+  font-size: 14px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plan h4 {
+  margin: 4px 0;
+  font-size: 13px;
+}
+
+.plan-list {
+  display: grid;
+  grid-template-columns: minmax(80px, max-content) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.plan-list dt {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.plan-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.plan-list ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.plan-list li.unexplained {
+  color: var(--warn);
+}
+
+.ask-approve {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+}
+
+.cannot {
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  margin: 0;
+}
+
+.ask-history {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.ask-history .selected {
+  font-weight: 700;
+}
+
+.chart-note {
+  margin: 2px 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn);
+}

@@ -148,6 +148,66 @@ export interface QueryRecord {
   row_note: string
   warnings: string[]
   created: string
+  column_kinds: ('id' | 'number' | 'date' | 'text')[]
+  axis: TimeAxis | null
+}
+
+export interface LeftOut {
+  description: string
+  condition: string
+  table: string | null
+  rows_left_out: number | null // counted by code; null when it could not be counted
+  rows_total: number | null
+  explained: boolean // false: a condition in the SQL that the plan does not list
+}
+
+/** 4C: one question, its plan in plain words, the checked SQL and (once run) its result. */
+export interface AskRecord {
+  id: string
+  question: string
+  clarification: { question: string; answer: string } | null
+  status: 'plan' | 'clarify' | 'cannot_answer' | 'failed'
+  model: string
+  versions: Record<string, string>
+  sent: string[]
+  calls: number
+  cached: number
+  attempts: { sql: string | null; error: string }[]
+  clarify_question: string | null
+  options: string[]
+  reason: string | null
+  measure: { name: string; definition: string } | null
+  tables: string[]
+  filters: { description: string; condition: string }[]
+  left_out: LeftOut[]
+  assumptions: string[]
+  sql: string | null
+  chart: 'bar' | 'line' | 'none'
+  warnings: string[]
+  needs_approval: boolean
+  approved: boolean
+  query: QueryRecord | null
+  error: string | null
+  created: string
+}
+
+export type AskOutcome = { ok: true; ask: AskRecord } | { ok: false; kind: string; message: string }
+
+/** The first column as time periods, worked out by the engine (engine/data/periods.py). */
+export interface TimeAxis {
+  unit: 'day' | 'week' | 'month' | 'year' | null
+  labels: string[]
+  periods: { label: string; row: number | null }[] | null // every period from first to last; row null = gap
+  missing: string[]
+  incomplete: string[]
+  notes: string[]
+}
+
+/** A result value for display: thousands separators for amounts, never for IDs or codes. */
+export function showValue(v: string | number | boolean | null, kind?: string): string {
+  if (v === null) return ''
+  if (typeof v !== 'number' || kind !== 'number') return String(v)
+  return v.toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 1 ? 2 : 4 })
 }
 
 export type QueryOutcome = { ok: true; query: QueryRecord } | { ok: false; kind: string; message: string }
@@ -187,7 +247,7 @@ function isFailure(x: unknown): x is Failure {
 export async function call<T>(
   name: Parameters<typeof window.tracetale.engineRequest>[0],
   params?: Record<string, string>,
-  body?: { findings: string[] } | { sql: string }
+  body?: Parameters<typeof window.tracetale.engineRequest>[2]
 ): Promise<T> {
   const res = await bridge().engineRequest(name, params, body)
   if (isFailure(res)) throw new Error(res.message)

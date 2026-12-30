@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from engine.config import cache_dir, load_settings
 from engine.llm.base import LLM, FakeLLM, LLMError
-from engine.llm.cache import CachedLLM
+from engine.llm.cache import CachedLLM, KeyedCache
 from engine.llm.gemini import GeminiLLM
 
-__all__ = ["LLM", "LLMError", "FakeLLM", "CachedLLM", "GeminiLLM", "get_llm"]
+__all__ = ["LLM", "LLMError", "FakeLLM", "CachedLLM", "KeyedCache", "GeminiLLM", "get_llm"]
 
 
 def get_llm(*, use_cache: bool = True) -> LLM:

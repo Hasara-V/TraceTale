@@ -138,3 +138,25 @@ def test_explain_uses_the_model_and_checks_numbers(loaded):
     done = wait(c, c.post(f"/tables/{table['id']}/explain", headers=auth()).json()["job"])
     assert done["state"] == "done"
     assert done["result"]["explanations"]["wrong_type:qty"]["text"].startswith("One value is text")
+
+
+def test_ask_shows_a_plan_waits_for_approval_then_runs(loaded, tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setattr("engine.server.cache_dir", lambda: tmp_path / "cache")
+    c, table, _, _, replies = loaded
+    ctx = c.get("/workspace/ask-context", headers=auth()).json()
+    assert [t["name"] for t in ctx["card"]["tables"]] == ["small"]
+    replies.append(json.dumps({"status": "plan", "plan": {
+        "measure": {"name": "rows", "definition": "Rows with a quantity."},
+        "filters": [], "excluded_rows": [{"description": "Rows without a whole-number qty", "table": "small",
+                                          "keep": "qty IS NOT NULL"}],
+        "assumptions": [], "sql": "SELECT count(*) AS n FROM small WHERE qty IS NOT NULL", "chart": "none"}}))
+    done = wait(c, c.post("/workspace/ask", json={"question": "How many rows have a qty?"}, headers=auth()).json()["job"])
+    ask = done["result"]["ask"]
+    assert ask["needs_approval"] and ask["query"] is None
+    assert (ask["left_out"][0]["rows_left_out"], ask["left_out"][0]["rows_total"]) == (1, 41)
+    ran = wait(c, c.post(f"/workspace/ask/{ask['id']}/run", headers=auth()).json()["job"])["result"]
+    assert ran["ok"] and ran["ask"]["query"]["rows"] == [[40]] and ran["ask"]["approved"]
+    assert c.post("/workspace/ask", json={"question": "  "}, headers=auth()).status_code == 400
+    assert c.post("/workspace/ask/nope/run", headers=auth()).status_code == 400

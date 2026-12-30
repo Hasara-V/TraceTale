@@ -92,6 +92,20 @@ describe('SQL request body', () => {
   })
 })
 
+describe('question request body', () => {
+  it('the ask route takes one question and an optional answer to a question back, nothing else', () => {
+    const ask = ENGINE_ROUTES.ask
+    expect(checkBody(ask, { question: 'Orders per month?', sql: 'DROP TABLE x' })).toEqual({ question: 'Orders per month?' })
+    const clarification = { question: 'Revenue or items?', answer: 'Revenue' }
+    expect(checkBody(ask, { question: 'Sales?', clarification })).toEqual({ question: 'Sales?', clarification })
+    for (const bad of [undefined, {}, { question: '' }, { question: 7 }, { question: 'x'.repeat(1_001) },
+      { question: 'Sales?', clarification: { question: 'q' } }, { question: 'Sales?', clarification: 'Revenue' }]) {
+      expect(checkBody(ask, bad)).toBeNull()
+    }
+    expect(checkBody(ENGINE_ROUTES.askRun, { question: 'x' })).toBeNull() // run takes no body
+  })
+})
+
 describe('route parameters', () => {
   it('fills in checked ids', () => {
     expect(resolveRoute('tablePreview', { tableId: 't3' })?.path).toBe('/tables/t3/preview')

@@ -6,6 +6,8 @@ import {
   Explanation,
   Job,
   JoinSuggestion,
+  AskOutcome,
+  AskRecord,
   Preview,
   QueryOutcome,
   QueryRecord,
@@ -83,6 +85,10 @@ export default function App(): React.JSX.Element {
   const [shownQuery, setShownQuery] = useState<QueryRecord | undefined>()
   const [queryJob, setQueryJob] = useState<Job | undefined>()
   const [queryError, setQueryError] = useState<{ kind: string; message: string } | undefined>()
+  const [asks, setAsks] = useState<AskRecord[]>([])
+  const [shownAsk, setShownAsk] = useState<string | undefined>()
+  const [askJob, setAskJob] = useState<Job | undefined>()
+  const [askError, setAskError] = useState<{ kind: string; message: string } | undefined>()
   const [resultTab, setResultTab] = useState<ResultTab>('preview')
   const [jobs, setJobs] = useState<Record<string, Job>>({})
   const [messages, setMessages] = useState<string[]>([])
@@ -121,6 +127,42 @@ export default function App(): React.JSX.Element {
       .then((r) => setQueryTables(r.tables))
       .catch(() => undefined)
   }, [connected, tableKey, profileKeys])
+
+  function showResult(q: QueryRecord): void {
+    setQueries((all) => (all.some((x) => x.id === q.id) ? all : [...all, q]))
+    setShownQuery(q)
+    setResultTab('table')
+  }
+
+  // 4C: a question (or the user's answer to a question back), or running a plan after approval.
+  async function runAsk(start: () => Promise<{ job: Job<AskOutcome> }>): Promise<void> {
+    setAskError(undefined)
+    try {
+      const { job } = await start()
+      const done = await waitForJob(job, (j) => {
+        track(j)
+        setAskJob(j)
+      })
+      if (done.state === 'failed') setAskError({ kind: 'error', message: done.error ?? 'The question failed.' })
+      if (done.state === 'cancelled') setAskError({ kind: 'timeout', message: 'Stopped.' })
+      const out = done.result
+      if (!out) return
+      if (!out.ok) {
+        setAskError({ kind: out.kind, message: out.message })
+        return
+      }
+      const rec = out.ask
+      setAsks((all) => [...all.filter((a) => a.id !== rec.id), rec])
+      setShownAsk(rec.id)
+      if (rec.query) showResult(rec.query)
+    } catch (err) {
+      setAskError({ kind: 'error', message: (err as Error).message })
+    }
+  }
+
+  const ask = (question: string, clarification?: { question: string; answer: string }): Promise<void> =>
+    runAsk(() => call('ask', undefined, clarification ? { question, clarification } : { question }))
+  const approveAsk = (id: string): Promise<void> => runAsk(() => call('askRun', { askId: id }))
 
   async function runQuery(sql: string): Promise<void> {
     setQueryError(undefined)
@@ -405,6 +447,16 @@ export default function App(): React.JSX.Element {
             history={queries}
             job={queryJob}
             error={queryError}
+            asks={asks}
+            shownAsk={asks.find((a) => a.id === shownAsk)}
+            askJob={askJob}
+            askError={askError}
+            onAsk={(question, clarification) => void ask(question, clarification)}
+            onApprove={(id) => void approveAsk(id)}
+            onShowAsk={(a) => {
+              setShownAsk(a.id)
+              if (a.query) showResult(a.query)
+            }}
             onRun={(sql) => void runQuery(sql)}
             onShow={(q) => {
               setShownQuery(q)

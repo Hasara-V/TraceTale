@@ -2,14 +2,20 @@
 // the result (table, chart, SQL) on the right. Every result says which data it used.
 
 import { BarChart, LineChart } from 'echarts/charts'
-import { GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { GridComponent, LegendComponent, MarkAreaComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import * as echarts from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useEffect, useRef, useState } from 'react'
-import { fmt, isNumericType, Job, QueryRecord, QueryTable } from './api'
+import { AskRecord, call, fmt, isNumericType, Job, LeftOut, plural, QueryRecord, QueryTable, showValue } from './api'
 import { Cell } from './components'
 
-echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TitleComponent, TooltipComponent, CanvasRenderer])
+echarts.use([BarChart, LineChart, GridComponent, LegendComponent, MarkAreaComponent, TitleComponent, TooltipComponent, CanvasRenderer])
+
+/** The text shown for one cell: period labels for the time column, separators for amounts only. */
+function cellText(q: QueryRecord, row: number, col: number): string {
+  if (col === 0 && q.axis) return q.axis.labels[row]
+  return showValue(q.rows[row][col], q.column_kinds?.[col])
+}
 
 const CHART_POINTS = 200
 const MAX_SERIES = 3
@@ -53,18 +59,219 @@ function ResultHead({ q }: { q: QueryRecord }): React.JSX.Element {
 
 // ---------------------------------------------------------------- ask (middle)
 
+type Problem = { kind: string; message: string }
+type Clarify = { question: string; answer: string }
+
+/** Exactly what TraceTale sends to Gemini about the data, loaded when opened. */
+function SentToGemini(): React.JSX.Element {
+  const [card, setCard] = useState<unknown>()
+  const [error, setError] = useState<string>()
+  return (
+    <details
+      className="sent"
+      onToggle={(e) => {
+        if ((e.target as HTMLDetailsElement).open && card === undefined)
+          call<{ card: unknown }>('askContext')
+            .then((r) => setCard(r.card))
+            .catch((err: Error) => setError(err.message))
+      }}
+    >
+      <summary className="small">What TraceTale sends to Gemini</summary>
+      <p className="muted small">
+        Table and column names, types, row counts, missing and distinct counts, minimum and maximum of numbers and dates,
+        how tables join, and up to 10 common values of short category columns. Never free text, IDs or rows. Your
+        question is sent too. The free Gemini tier may use what it is sent.
+      </p>
+      {error && <p className="query-error small">{error}</p>}
+      {card !== undefined && (
+        <pre className="sql-block sent-json" data-testid="sent-card">
+          {JSON.stringify(card, null, 1)}
+        </pre>
+      )}
+    </details>
+  )
+}
+
+function LeftOutRow({ lo }: { lo: LeftOut }): React.JSX.Element {
+  const counted =
+    lo.rows_left_out === null || lo.rows_total === null
+      ? 'TraceTale could not count these rows.'
+      : `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} in ${lo.table} left out (counted by TraceTale).`
+  return (
+    <li className={lo.explained ? '' : 'unexplained'}>
+      {lo.description} <span className="mono small">{lo.condition}</span>
+      <div className="small muted">
+        {lo.explained ? counted : 'The plan did not list this condition, so it needs your approval.'}
+      </div>
+    </li>
+  )
+}
+
+function PlanList({ items, render }: { items: unknown[]; render: () => React.ReactNode }): React.JSX.Element {
+  return items.length ? <ul>{render()}</ul> : <>None</>
+}
+
+function AskCard(props: {
+  a: AskRecord
+  running: boolean
+  onAsk: (question: string, clarification?: Clarify) => void
+  onApprove: (id: string) => void
+}): React.JSX.Element {
+  const { a } = props
+  const [other, setOther] = useState('')
+  const answer = (text: string): void => props.onAsk(a.question, { question: a.clarify_question ?? '', answer: text })
+  return (
+    <section className="ask-card" data-testid="ask-card" data-status={a.status}>
+      <h3 className="ask-q">{a.question}</h3>
+      {a.clarification && (
+        <p className="small muted">
+          You answered &ldquo;{a.clarification.question}&rdquo; with <b>{a.clarification.answer}</b>.
+        </p>
+      )}
+      {a.status === 'clarify' && (
+        <div className="clarify" data-testid="clarify">
+          <p>
+            <b>One question first:</b> {a.clarify_question}
+          </p>
+          <div className="row-actions">
+            {a.options.map((o) => (
+              <button key={o} className="btn secondary" disabled={props.running} onClick={() => answer(o)}>
+                {o}
+              </button>
+            ))}
+          </div>
+          <div className="row-actions ask-row">
+            <input
+              className="text-input"
+              value={other}
+              placeholder="Or type your answer"
+              aria-label="Your answer"
+              onChange={(e) => setOther(e.target.value)}
+            />
+            <button className="btn" disabled={!other.trim() || props.running} onClick={() => answer(other.trim())}>
+              Answer
+            </button>
+          </div>
+        </div>
+      )}
+      {a.status === 'cannot_answer' && (
+        <p className="cannot" data-testid="cannot-answer">
+          <b>The data cannot answer this question.</b> {a.reason}
+        </p>
+      )}
+      {a.status === 'failed' && (
+        <p className="query-error small" data-testid="ask-failed">
+          {a.error}
+        </p>
+      )}
+      {a.status === 'plan' && (
+        <div className="plan" data-testid="plan">
+          <h4>Plan</h4>
+          <dl className="plan-list">
+            <dt>Tables</dt>
+            <dd className="mono">{a.tables.join(', ')}</dd>
+            <dt>Measure</dt>
+            <dd data-testid="measure">
+              <b>{a.measure?.name}</b>: {a.measure?.definition}
+            </dd>
+            <dt>Filters</dt>
+            <dd>
+              <PlanList
+                items={a.filters}
+                render={() =>
+                  a.filters.map((f) => (
+                    <li key={f.condition + f.description}>
+                      {f.description} <span className="mono small">{f.condition}</span>
+                    </li>
+                  ))
+                }
+              />
+            </dd>
+            <dt>Rows left out</dt>
+            <dd data-testid="left-out">
+              <PlanList items={a.left_out} render={() => a.left_out.map((lo) => <LeftOutRow key={lo.condition + lo.description} lo={lo} />)} />
+            </dd>
+            <dt>Assumptions</dt>
+            <dd>
+              <PlanList items={a.assumptions} render={() => a.assumptions.map((x) => <li key={x}>{x}</li>)} />
+            </dd>
+          </dl>
+          {a.warnings.map((w) => (
+            <div key={w} className="join-warning small" role="note">
+              <strong>Warning:</strong> {w}
+            </div>
+          ))}
+          <details className="plan-sql">
+            <summary className="small">SQL (checked, read-only)</summary>
+            <pre className="sql-block">{a.sql}</pre>
+          </details>
+          {a.needs_approval && !a.query && (
+            <div className="ask-approve small" data-testid="ask-approve">
+              <span>This plan leaves out rows. Nothing has run yet.</span>
+              <button className="btn" disabled={props.running} onClick={() => props.onApprove(a.id)}>
+                Approve and run
+              </button>
+            </div>
+          )}
+          {a.query && (
+            <p className="small muted">
+              Result <span className="mono">{a.query.id}</span> is in the Results panel
+              {a.approved ? ', run after your approval' : ''}.
+            </p>
+          )}
+        </div>
+      )}
+      {a.attempts.length > 0 && (
+        <details className="small">
+          <summary>{a.attempts.length === 1 ? 'One AI reply' : `${a.attempts.length} AI replies`} did not pass the checks</summary>
+          <ul>
+            {a.attempts.map((t, i) => (
+              <li key={i}>
+                <span className="mono">{t.sql ?? '(no SQL)'}</span>: {t.error}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <details className="small">
+        <summary>
+          Sent to Gemini ({a.calls === 0 ? 'answer reused from the cache, no new call' : plural(a.calls, 'call')}, model{' '}
+          {a.model})
+        </summary>
+        {a.sent.map((text, i) => (
+          <pre key={i} className="sql-block sent-json">
+            {text}
+          </pre>
+        ))}
+      </details>
+    </section>
+  )
+}
+
 export function AskView(props: {
   tables: QueryTable[]
   history: QueryRecord[]
   job?: Job
-  error?: { kind: string; message: string }
+  error?: Problem
+  asks: AskRecord[]
+  shownAsk?: AskRecord
+  askJob?: Job
+  askError?: Problem
+  onAsk: (question: string, clarification?: Clarify) => void
+  onApprove: (id: string) => void
+  onShowAsk: (a: AskRecord) => void
   onRun: (sql: string) => void
   onShow: (q: QueryRecord) => void
   shown?: string
 }): React.JSX.Element {
   const [sql, setSql] = useState('')
+  const [question, setQuestion] = useState('')
   const box = useRef<HTMLTextAreaElement>(null)
   const running = props.job?.state === 'running'
+  const asking = props.askJob?.state === 'running'
+  const submit = (): void => {
+    if (question.trim() && !asking) props.onAsk(question.trim())
+  }
   const insert = (text: string): void => {
     const el = box.current
     if (!el) return setSql((s) => s + text)
@@ -78,8 +285,48 @@ export function AskView(props: {
         <label className="small muted" htmlFor="question">
           Ask about your data
         </label>
-        <input id="question" className="text-input" placeholder="Why did late deliveries jump in March 2018?" disabled />
-        <p className="muted small">Questions to the AI arrive in the next part. For now, use the read-only SQL box below.</p>
+        <div className="row-actions ask-row">
+          <input
+            id="question"
+            className="text-input"
+            placeholder="How many orders were placed each month in 2017?"
+            value={question}
+            maxLength={1000}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') submit()
+            }}
+          />
+          <button className="btn" disabled={!question.trim() || asking} onClick={submit}>
+            {asking ? 'Thinking…' : 'Ask'}
+          </button>
+        </div>
+        <p className="muted small">
+          The AI writes a plan and one read-only SELECT; TraceTale checks and runs it. No written summary yet.
+        </p>
+        <SentToGemini />
+        {props.askError && (
+          <div className="query-error small" role="alert" data-testid="ask-error">
+            <strong>{props.askError.kind === 'ai' ? 'AI:' : props.askError.kind === 'blocked' ? 'Blocked:' : 'Error:'}</strong>{' '}
+            {props.askError.message}
+          </div>
+        )}
+        {props.shownAsk && <AskCard a={props.shownAsk} running={asking} onAsk={props.onAsk} onApprove={props.onApprove} />}
+        {props.asks.length > 1 && (
+          <div className="ask-history">
+            <span className="muted small">Questions this session:</span>
+            {[...props.asks].reverse().map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className={`link small ${props.shownAsk?.id === a.id ? 'selected' : ''}`}
+                onClick={() => props.onShowAsk(a)}
+              >
+                {a.question}
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       <details className="advanced" open>
@@ -182,8 +429,8 @@ export function QueryTableView({ q }: { q: QueryRecord }): React.JSX.Element {
               <tr key={i}>
                 <td className="num rownum">{i + 1}</td>
                 {r.map((v, k) => (
-                  <td key={k} className={`mono ${numeric[k] ? 'num' : ''}`}>
-                    {v === null ? <Cell value={null} /> : typeof v === 'string' ? <Cell value={v} /> : String(v)}
+                  <td key={k} className={`mono ${numeric[k] ? 'num' : ''}`} title={v === null ? undefined : String(v)}>
+                    {v === null ? <Cell value={null} /> : typeof v === 'string' && !(k === 0 && q.axis) ? <Cell value={v} /> : cellText(q, i, k)}
                   </td>
                 ))}
               </tr>
@@ -221,20 +468,47 @@ export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
   const el = useRef<HTMLDivElement>(null)
   const [kind, setKind] = useState<'bar' | 'line'>(() => (/DATE|TIME/.test(q.types[0] ?? '') ? 'line' : 'bar'))
   const ys = q.types.map((t, i) => (i > 0 && isNumericType(t) ? i : -1)).filter((i) => i > 0).slice(0, MAX_SERIES)
-  const rows = q.rows.slice(0, CHART_POINTS)
-  const cut = q.truncated || q.rows.length > CHART_POINTS
+  const axis = q.axis
+  // Every period from the first to the last; a period with no row is a gap (null), never a zero.
+  const points: (number | null)[] = axis?.periods ? axis.periods.map((p) => p.row) : q.rows.map((_, i) => i)
+  const shown = points.slice(0, CHART_POINTS)
+  const cut = q.truncated || points.length > CHART_POINTS
+  const incomplete = new Set(axis?.incomplete ?? [])
   useEffect(() => {
     if (!el.current || !ys.length) return
     const chart = echarts.init(el.current, undefined, { renderer: 'canvas' })
+    const labels = shown.map((r, k) =>
+      axis?.periods ? axis.periods[k].label : r === null ? '' : q.rows[r][0] === null ? '(empty)' : cellText(q, r, 0)
+    )
+    const fmtNum = (v: unknown): string => (typeof v === 'number' ? showValue(v, 'number') : '–')
     chart.setOption({
       animation: false,
       // Tooltips drawn on the canvas: no HTML with inline styles, so the strict CSP stays as it is.
-      tooltip: { trigger: 'axis', renderMode: 'richText' },
+      tooltip: { trigger: 'axis', renderMode: 'richText', valueFormatter: fmtNum },
       legend: { top: 0, type: 'scroll' },
       grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true },
-      xAxis: { type: 'category', data: rows.map((r) => (r[0] === null ? '(empty)' : String(r[0]))) },
-      yAxis: { type: 'value' },
-      series: ys.map((i) => ({ name: q.columns[i], type: kind, data: rows.map((r) => r[i]), showSymbol: rows.length <= 60 }))
+      xAxis: { type: 'category', data: labels },
+      yAxis: { type: 'value', axisLabel: { formatter: (v: number) => showValue(v, 'number') } },
+      series: ys.map((i, n) => ({
+        name: q.columns[i],
+        type: kind,
+        connectNulls: false,
+        showSymbol: shown.length <= 60,
+        data: shown.map((r, k) => {
+          const value = r === null ? null : q.rows[r][i]
+          return incomplete.has(labels[k]) ? { value, itemStyle: { opacity: 0.4 } } : value
+        }),
+        // Shade the edge periods that may be incomplete, so a drop there does not look real.
+        markArea:
+          n === 0 && incomplete.size
+            ? {
+                silent: true,
+                itemStyle: { color: 'rgba(160, 160, 160, 0.18)' },
+                label: { show: false },
+                data: labels.filter((l) => incomplete.has(l)).map((l) => [{ xAxis: l }, { xAxis: l }])
+              }
+            : undefined
+      }))
     })
     const resize = new ResizeObserver(() => chart.resize())
     resize.observe(el.current)
@@ -251,8 +525,8 @@ export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
       ) : (
         <>
           <div className="row-actions">
-            <span className="small muted">
-              {q.columns[0]} by {ys.map((i) => q.columns[i]).join(', ')}
+            <span className="small muted chart-title" data-testid="chart-title">
+              {ys.map((i) => q.columns[i]).join(', ')} by {q.columns[0]}
             </span>
             <span className="seg">
               {(['bar', 'line'] as const).map((k) => (
@@ -264,9 +538,14 @@ export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
           </div>
           {cut && (
             <p className="small warn-text" data-testid="chart-cut">
-              The chart shows only the first {fmt(rows.length)} rows, not the full result.
+              The chart shows only the first {fmt(shown.length)} {axis?.periods ? 'periods' : 'rows'}, not the full result.
             </p>
           )}
+          {axis?.notes.map((n) => (
+            <p key={n} className="small chart-note" data-testid="chart-note">
+              {n}
+            </p>
+          ))}
           <div ref={el} className="chart-box" data-testid="chart" />
         </>
       )}

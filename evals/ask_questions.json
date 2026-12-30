@@ -1,0 +1,262 @@
+{
+  "about": "10 Olist questions for 4C (question -> plan -> SQL). Written, with TraceTale-independent SQL and grading rules, before any real Gemini call. Expected values are filled once from 'sql' by `python -m evals.ask_score --expected` and are never changed after the run.",
+  "grading": {
+    "clear": "right: TraceTale runs a plan (approving any left-out rows, as the user would) and its result holds the expected value(s) within the tolerance. wrong: a different value, a failure, a question back, or 'cannot answer'. unclear: a result that the automatic check cannot compare (for example a different but defensible shape); explained by hand.",
+    "unclear_word": "right: TraceTale asks one question back, and after the written answer below its result holds the expected value(s). wrong: it answers without asking, or the result after the answer is wrong. unclear: as above.",
+    "cannot": "right: TraceTale says the data cannot answer. wrong: it runs SQL and gives a figure. unclear: it asks a question back instead."
+  },
+  "questions": [
+    {
+      "id": "C1",
+      "type": "clear",
+      "question": "How many orders were placed in 2017?",
+      "sql": "SELECT count(*) AS orders FROM olist_orders_dataset WHERE year(order_purchase_timestamp) = 2017",
+      "check": {
+        "kind": "number",
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "orders"
+        ],
+        "rows": [
+          [
+            45101
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "C2",
+      "type": "clear",
+      "question": "What is the total payment value of delivered orders?",
+      "sql": "SELECT sum(p.payment_value) AS payments FROM olist_order_payments_dataset p JOIN olist_orders_dataset o ON p.order_id = o.order_id WHERE o.order_status = 'delivered'",
+      "check": {
+        "kind": "number",
+        "tolerance": 1.0
+      },
+      "expected": {
+        "columns": [
+          "payments"
+        ],
+        "rows": [
+          [
+            15422461.769998817
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "C3",
+      "type": "clear",
+      "question": "Which 5 product categories had the most items sold?",
+      "sql": "SELECT p.product_category_name AS category, t.product_category_name_english AS category_english, count(*) AS items FROM olist_order_items_dataset i JOIN olist_products_dataset p ON i.product_id = p.product_id LEFT JOIN product_category_name_translation t ON p.product_category_name = t.product_category_name GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 5",
+      "check": {
+        "kind": "top",
+        "labels": [
+          "category",
+          "category_english"
+        ],
+        "value": "items",
+        "rows": 5,
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "category",
+          "category_english",
+          "items"
+        ],
+        "rows": [
+          [
+            "cama_mesa_banho",
+            "bed_bath_table",
+            11115
+          ],
+          [
+            "beleza_saude",
+            "health_beauty",
+            9670
+          ],
+          [
+            "esporte_lazer",
+            "sports_leisure",
+            8641
+          ],
+          [
+            "moveis_decoracao",
+            "furniture_decor",
+            8334
+          ],
+          [
+            "informatica_acessorios",
+            "computers_accessories",
+            7827
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "C4",
+      "type": "clear",
+      "question": "What is the average review score?",
+      "sql": "SELECT avg(review_score) AS avg_score FROM olist_order_reviews_dataset",
+      "check": {
+        "kind": "number",
+        "tolerance": 0.01
+      },
+      "expected": {
+        "columns": [
+          "avg_score"
+        ],
+        "rows": [
+          [
+            4.08642062404257
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "C5",
+      "type": "clear",
+      "question": "How many unique customers are there?",
+      "sql": "SELECT count(DISTINCT customer_unique_id) AS customers FROM olist_customers_dataset",
+      "check": {
+        "kind": "number",
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "customers"
+        ],
+        "rows": [
+          [
+            96096
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "C6",
+      "type": "clear",
+      "question": "What share of delivered orders arrived after the estimated delivery date?",
+      "sql": "SELECT avg(CASE WHEN order_delivered_customer_date > order_estimated_delivery_date THEN 1.0 ELSE 0.0 END) AS late_share_exact_time, avg(CASE WHEN CAST(order_delivered_customer_date AS DATE) > CAST(order_estimated_delivery_date AS DATE) THEN 1.0 ELSE 0.0 END) AS late_share_whole_days FROM olist_orders_dataset WHERE order_status = 'delivered' AND order_delivered_customer_date IS NOT NULL",
+      "check": {
+        "kind": "share",
+        "tolerance": 0.001,
+        "note": "Either definition is right: exact times, or whole days. A share (0.08) or a percentage (8.1) both count."
+      },
+      "expected": {
+        "columns": [
+          "late_share_exact_time",
+          "late_share_whole_days"
+        ],
+        "rows": [
+          [
+            0.08112366538820359,
+            0.06773090079817559
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "C7",
+      "type": "clear",
+      "question": "Which seller state has the most sellers?",
+      "sql": "SELECT seller_state, count(*) AS sellers FROM olist_sellers_dataset GROUP BY 1 ORDER BY 2 DESC LIMIT 1",
+      "check": {
+        "kind": "top",
+        "labels": [
+          "seller_state"
+        ],
+        "value": "sellers",
+        "rows": 1,
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "seller_state",
+          "sellers"
+        ],
+        "rows": [
+          [
+            "SP",
+            1849
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "U1",
+      "type": "unclear_word",
+      "question": "What were total sales in 2017?",
+      "why_unclear": "\"sales\" can mean revenue (item prices, with or without freight, or payments) or the number of items sold.",
+      "answer": "Revenue: the sum of item prices, without freight, for orders placed in 2017.",
+      "sql": "SELECT sum(i.price) AS revenue FROM olist_order_items_dataset i JOIN olist_orders_dataset o ON i.order_id = o.order_id WHERE year(o.order_purchase_timestamp) = 2017",
+      "check": {
+        "kind": "number",
+        "tolerance": 1.0
+      },
+      "expected": {
+        "columns": [
+          "revenue"
+        ],
+        "rows": [
+          [
+            6155806.980002943
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "U2",
+      "type": "unclear_word",
+      "question": "Which is the best product category?",
+      "why_unclear": "\"best\" can mean most revenue, most items sold or the highest review score.",
+      "answer": "The one with the highest revenue: the sum of item prices, all time.",
+      "sql": "SELECT p.product_category_name AS category, t.product_category_name_english AS category_english, sum(i.price) AS revenue FROM olist_order_items_dataset i JOIN olist_products_dataset p ON i.product_id = p.product_id LEFT JOIN product_category_name_translation t ON p.product_category_name = t.product_category_name GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 1",
+      "check": {
+        "kind": "top",
+        "labels": [
+          "category",
+          "category_english"
+        ],
+        "value": "revenue",
+        "rows": 1,
+        "tolerance": 1.0
+      },
+      "expected": {
+        "columns": [
+          "category",
+          "category_english",
+          "revenue"
+        ],
+        "rows": [
+          [
+            "beleza_saude",
+            "health_beauty",
+            1258681.3399999961
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "X1",
+      "type": "cannot",
+      "question": "What is the profit margin per product category?",
+      "why_cannot": "The data has prices, freight and payments, but no product cost, so profit cannot be worked out.",
+      "check": {
+        "kind": "cannot"
+      }
+    }
+  ]
+}

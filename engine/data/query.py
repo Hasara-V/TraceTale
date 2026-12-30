@@ -27,7 +27,10 @@ from dataclasses import asdict, dataclass, field
 import duckdb
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.qualify import qualify
+from sqlglot.optimizer.scope import Scope, traverse_scope
 
+from engine.data.periods import column_kinds, time_axis
 from engine.data.sources import ROW_ID
 from engine.data.sources import quote_ident as q
 
@@ -63,6 +66,7 @@ class TableUse:
     display_name: str
     version: str  # original or cleaned
     cleaned_steps: int
+    version_id: str = "original"
 
 
 @dataclass
@@ -83,6 +87,8 @@ class QueryRecord:
     row_note: str  # what the row count means; never presents a cut result as a full total
     warnings: list[str] = field(default_factory=list)
     created: str = ""
+    column_kinds: list[str] = field(default_factory=list)  # id, number, date or text (periods.column_kinds)
+    axis: dict | None = None  # time periods of the first column, with gaps and incomplete edges (periods.time_axis)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -186,41 +192,170 @@ def with_row_limit(tree: exp.Expression, limit: int) -> exp.Expression:
     return tree.copy().limit(limit + 1)
 
 
-# ---------------------------------------------------------------- many-to-many joins
+# ---------------------------------------------------------------- join checks
+
+JOIN_CHECK_SECONDS = 10.0
+INFLATING = (exp.Sum, exp.Avg, exp.Count)
+NOT_CHECKED = ("This join could not be checked: {why} Rows may repeat, so sums, averages and counts may come "
+               "out too high. Check the row counts yourself.")
 
 
-def fanout_warnings(con, tree: exp.Expression, names: dict[str, str]) -> list[str]:
-    """Warn when a join matches non-unique keys on both sides of two workspace tables."""
-    alias: dict[str, str] = {}
-    for t in tree.find_all(exp.Table):
-        if t.db == SCHEMA and t.name in names:
-            alias[t.alias_or_name] = t.name
-    pairs: list[tuple[str, str, str, str]] = []
-    for j in tree.find_all(exp.Join):
-        on = j.args.get("on")
-        if on is not None:
-            for eq in on.find_all(exp.EQ):
-                a, b = eq.left, eq.right
-                if isinstance(a, exp.Column) and isinstance(b, exp.Column) and a.table in alias and b.table in alias:
-                    pairs.append((alias[a.table], a.name, alias[b.table], b.name))
-        for col in j.args.get("using") or []:
-            right = j.this
-            left_tables = [alias[k] for k in alias if k != right.alias_or_name]
-            if isinstance(right, exp.Table) and right.alias_or_name in alias and left_tables:
-                pairs.append((left_tables[0], col.name, alias[right.alias_or_name], col.name))
-    out = []
-    for lt, lc, rt, rc in dict.fromkeys(pairs):
-        if lt == rt:
-            continue
+def _conjuncts(cond: exp.Expression | None) -> list[exp.Expression]:
+    if cond is None:
+        return []
+    return list(cond.flatten()) if isinstance(cond, exp.And) else [cond]
+
+
+def _own(node: exp.Expression, scope) -> bool:
+    """True if node belongs to this scope's SELECT, not to a nested subquery."""
+    return node.find_ancestor(exp.Select) is scope.expression
+
+
+class _JoinCheck:
+    """Checks every join in every part of a query: the main SELECT, CTEs and subqueries.
+
+    For each join the key columns are tested for repeats on each side, on the real
+    data each side reads (a workspace table, or the CTE or subquery itself).
+    - Both sides repeat (many-to-many): rows repeat, warn.
+    - One side unique, the other repeats (one-to-many): rows of the unique side
+      repeat, so warn if the query then sums, averages or counts that side's values,
+      in the same SELECT or in an outer SELECT that reads the joined result.
+    - A join that cannot be tested gets "This join could not be checked". Never silent.
+    """
+
+    def __init__(self, con, tree: exp.Expression, schema: dict, timeout: float) -> None:
+        self.con, self.timeout = con, timeout
+        self.out: list[str] = []
+        self.tree = qualify(tree.copy(), schema=schema, dialect="duckdb", validate_qualify_columns=True)
+        self.scopes = traverse_scope(self.tree)
+        w = self.tree.args.get("with")
+        self.prefix = (w.sql(dialect="duckdb") + " ") if w is not None else ""
+        self.recursive = bool(w is not None and w.args.get("recursive"))
+
+    def add(self, text: str) -> None:
+        if text not in self.out:
+            self.out.append(text)
+
+    @staticmethod
+    def label(scope, alias: str) -> str:
+        src = scope.sources.get(alias)
+        if isinstance(src, exp.Table):
+            return src.name
+        return f"{'CTE' if getattr(src, 'is_cte', False) else 'subquery'} {alias}"
+
+    def relation(self, scope, alias: str) -> str | None:
+        src = scope.sources.get(alias)
+        if isinstance(src, exp.Table):
+            return exp.table_(src.name, db=src.db).sql(dialect="duckdb")
+        if isinstance(src, Scope) and not self.recursive:
+            return f"({src.expression.sql(dialect='duckdb')})"
+        return None
+
+    def unique(self, scope, alias: str, cols: list[str]) -> bool | None:
+        rel = self.relation(scope, alias)
+        if rel is None:
+            return None
+        cs = [exp.column(c, quoted=True).sql(dialect="duckdb") for c in cols]
+        key = cs[0] if len(cs) == 1 else f"({', '.join(cs)})"
+        where = " AND ".join(f"{c} IS NOT NULL" for c in cs)
+        sql = f"{self.prefix}SELECT count(*) = count(DISTINCT {key}) FROM {rel} AS __rel WHERE {where}"
         try:
-            unique = [con.execute(f"SELECT count({q(c)}) = count(DISTINCT {q(c)}) FROM {SCHEMA}.{q(t)}").fetchone()[0]
-                      for t, c in ((lt, lc), (rt, rc))]
+            return bool(_timed(self.con, sql, self.timeout).fetchone()[0])
         except duckdb.Error:
-            continue
-        if not any(unique):
-            out.append(f"Many-to-many join: {lt}.{lc} and {rt}.{rc} both repeat values, so rows repeat in this join. "
-                       "Sums and counts can come out too high. Combine rows per key first.")
-    return out
+            return None
+
+    def pairs(self, scope, join: exp.Join) -> dict[tuple[str, str], list[tuple[str, str]]]:
+        """Equal-column conditions between two sources: (alias a, alias b) -> [(col a, col b)]."""
+        conds = _conjuncts(join.args.get("on"))
+        if not conds and not join.args.get("using"):  # FROM a, b WHERE a.x = b.y
+            where = scope.expression.args.get("where")
+            conds = _conjuncts(where.this) if where is not None else []
+        right = join.this.alias_or_name
+        out: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for c in conds:
+            if not (isinstance(c, exp.EQ) and isinstance(c.left, exp.Column) and isinstance(c.right, exp.Column)):
+                continue
+            (a, ac), (b, bc) = (c.left.table, c.left.name), (c.right.table, c.right.name)
+            if a == b or a not in scope.sources or b not in scope.sources or right not in (a, b):
+                continue
+            if b != right:
+                (a, ac), (b, bc) = (b, bc), (a, ac)
+            out.setdefault((a, b), []).append((ac, bc))
+        return out
+
+    def run(self) -> list[str]:
+        for scope in self.scopes:
+            if not isinstance(scope.expression, exp.Select):
+                continue
+            for join in scope.expression.args.get("joins") or []:
+                self.check(scope, join)
+        return self.out
+
+    def check(self, scope, join: exp.Join) -> None:
+        pairs = self.pairs(scope, join)
+        if not pairs:
+            self.add(NOT_CHECKED.format(why=f"{self.label(scope, join.this.alias_or_name)} is not joined on equal "
+                                        "columns, so TraceTale cannot tell whether rows repeat."))
+            return
+        for (a, b), cols in pairs.items():
+            ua = self.unique(scope, a, [x for x, _ in cols])
+            ub = self.unique(scope, b, [y for _, y in cols])
+            la, lb = self.label(scope, a), self.label(scope, b)
+            on = " and ".join(f"{la}.{x} = {lb}.{y}" for x, y in cols)
+            if ua is None or ub is None:
+                self.add(NOT_CHECKED.format(why=f"TraceTale could not test the join on {on} for repeated keys."))
+            elif not ua and not ub:
+                self.add(f"Many-to-many join: {on} repeats values on both sides, so rows repeat in this join. "
+                         "Sums and counts can come out too high. Combine rows per key first.")
+            elif ua != ub:
+                one, many = (a, b) if ua else (b, a)
+                self.one_to_many(scope, one, many, on)
+
+    def one_to_many(self, scope, one: str, many: str, on: str) -> None:
+        lo, lm = self.label(scope, one), self.label(scope, many)
+        hits = self.inflating(scope, lambda col: col.table == one)
+        # The joined result may be summed by an outer SELECT that reads this one.
+        carried = {p.alias_or_name for p in scope.expression.selects
+                   if (cols := list(p.find_all(exp.Column))) and all(c.table == one for c in cols)}
+        for outer in self.scopes:
+            for alias, src in outer.sources.items():
+                if src is scope and carried:
+                    hits += self.inflating(outer, lambda col, a=alias: col.table == a and col.name in carried)
+        for fn in dict.fromkeys(hits):
+            self.add(f"One-to-many join: each {lo} row repeats once for every matching {lm} row ({on}), and the "
+                     f"query then uses {fn} on {lo} values. That counts each {lo} row several times, so the result "
+                     f"can come out too high. Work out {lo} values on their own, or combine {lm} per key first.")
+
+    @staticmethod
+    def inflating(scope, is_one) -> list[str]:
+        found = []
+        for agg in scope.expression.find_all(*INFLATING):
+            if not _own(agg, scope) or isinstance(agg.this, exp.Distinct):
+                continue
+            if any(is_one(c) for c in agg.find_all(exp.Column)):
+                found.append(_plain(agg))
+        return found
+
+
+def _plain(node: exp.Expression) -> str:
+    """sum("o"."freight") -> sum(o.freight), for messages."""
+    return node.sql(dialect="duckdb").replace('"', "").replace("SUM(", "sum(").replace("AVG(", "avg(").replace(
+        "COUNT(", "count(")
+
+
+def join_warnings(con, tree: exp.Expression, schema: dict, timeout: float = JOIN_CHECK_SECONDS) -> list[str]:
+    """Warnings for joins that can make sums, averages or counts too high, or that could not be checked."""
+    if not any(True for _ in tree.find_all(exp.Join)):
+        return []
+    try:
+        return _JoinCheck(con, tree, schema, timeout).run()
+    except Exception:  # sqlglot could not work out which table each column comes from
+        return [NOT_CHECKED.format(why="TraceTale could not tell which table each join column comes from. "
+                                   "Name the table for each column, for example orders.order_id.")]
+
+
+def view_schema(con, used: list[str]) -> dict:
+    return {SCHEMA: {n: {r[0]: str(r[1]) for r in con.execute(f"DESCRIBE {SCHEMA}.{q(n)}").fetchall()} for n in used}}
 
 
 # ---------------------------------------------------------------- running
@@ -246,6 +381,35 @@ def _timed(cur: duckdb.DuckDBPyConnection, sql: str, timeout: float):
         return cur.execute(sql)
     finally:
         timer.cancel()
+
+
+def _execute(cur: duckdb.DuckDBPyConnection, sql: str, timeout: float):
+    """Run engine-checked SQL; DuckDB errors become QueryError with a plain message."""
+    try:
+        return _timed(cur, sql, timeout)
+    except duckdb.InterruptException as e:
+        raise QueryError("timeout", f"The query took longer than {timeout:g} seconds and was stopped.") from e
+    except duckdb.PermissionException as e:
+        raise QueryError("blocked", "File and network access is switched off for queries.") from e
+    except duckdb.Error as e:
+        raise QueryError("error", str(e).splitlines()[0][:300]) from e
+
+
+def dry_run(cur: duckdb.DuckDBPyConnection, sql: str, names: dict[str, str], *,
+            timeout: float = TIMEOUT_SECONDS) -> tuple[list[str], list[str]]:
+    """Check a query and let DuckDB bind it without returning rows (unknown columns fail here).
+
+    Returns the workspace tables it reads and its join warnings. Raises QueryError."""
+    tree, used = check_sql(sql, set(names))
+    _execute(cur, f"SELECT * FROM ({tree.sql(dialect='duckdb')}) AS __probe LIMIT 0", timeout).fetchall()
+    return used, join_warnings(cur, tree, view_schema(cur, used))
+
+
+def checked_rows(cur: duckdb.DuckDBPyConnection, sql: str, names: dict[str, str], *,
+                 timeout: float = TIMEOUT_SECONDS, limit: int = ROW_LIMIT) -> list[tuple]:
+    """A small checked SELECT for the engine's own use (not stored as a result)."""
+    tree, _ = check_sql(sql, set(names))
+    return _execute(cur, with_row_limit(tree, limit).sql(dialect="duckdb"), timeout).fetchall()[:limit]
 
 
 def run_query(cur: duckdb.DuckDBPyConnection, sql: str, names: dict[str, str], tables: dict, query_id: str,
@@ -275,7 +439,8 @@ def run_query(cur: duckdb.DuckDBPyConnection, sql: str, names: dict[str, str], t
             total = None
     ms = round((time.perf_counter() - t0) * 1000)
     uses = [TableUse(n, names[n], tables[names[n]].display_name,
-                     "cleaned" if tables[names[n]].cleaned else "original", tables[names[n]].cleaned) for n in used]
+                     "cleaned" if tables[names[n]].cleaned else "original", tables[names[n]].cleaned,
+                     tables[names[n]].version_id) for n in used]
     versions = {u.version for u in uses}
     label = ("Original and cleaned data" if len(versions) > 1 else
              "Cleaned data" if versions == {"cleaned"} else "Original data")
@@ -289,5 +454,6 @@ def run_query(cur: duckdb.DuckDBPyConnection, sql: str, names: dict[str, str], t
         id=query_id, sql=sql, executed_sql=limited, columns=columns, types=types,
         rows=[[_json(v) for v in r] for r in rows], shown_rows=len(rows), truncated=truncated, total_rows=total,
         row_limit=row_limit, ms=ms, tables=uses, data_label=label, row_note=note,
-        warnings=fanout_warnings(cur, tree, names), created=dt.datetime.now().isoformat(timespec="seconds"),
+        warnings=join_warnings(cur, tree, view_schema(cur, used)), created=dt.datetime.now().isoformat(timespec="seconds"),
+        column_kinds=column_kinds(columns, types), axis=time_axis(columns, types, rows, truncated=truncated),
     )
