@@ -93,13 +93,20 @@ describe('SQL request body', () => {
 })
 
 describe('question request body', () => {
-  it('the ask route takes one question and an optional answer to a question back, nothing else', () => {
+  it('the ask route takes one question and optional answers to questions back, nothing else', () => {
     const ask = ENGINE_ROUTES.ask
-    expect(checkBody(ask, { question: 'Orders per month?', sql: 'DROP TABLE x' })).toEqual({ question: 'Orders per month?' })
-    const clarification = { question: 'Revenue or items?', answer: 'Revenue' }
-    expect(checkBody(ask, { question: 'Sales?', clarification })).toEqual({ question: 'Sales?', clarification })
+    expect(checkBody(ask, { question: 'Orders per month?', sql: 'DROP TABLE x' })).toEqual({ question: 'Orders per month?', remember: false })
+    const clarification = { question: 'Revenue or items?', answer: 'Revenue', family: 'money', word: 'sales', extra: 'x' }
+    expect(checkBody(ask, { question: 'Sales?', clarifications: [clarification], remember: true })).toEqual({
+      question: 'Sales?',
+      remember: true,
+      clarifications: [{ question: 'Revenue or items?', answer: 'Revenue', family: 'money', word: 'sales' }]
+    })
+    expect(checkBody(ask, { question: 'Sales?', clarifications: [{ question: 'q', answer: 'a', family: '../x' }] })).toBeNull()
+    expect(checkBody(ask, { question: 'Sales?', clarifications: Array(5).fill({ question: 'q', answer: 'a' }) })).toBeNull()
+    expect(checkBody(ask, { question: 'Sales?', remember: 'yes' })).toBeNull()
     for (const bad of [undefined, {}, { question: '' }, { question: 7 }, { question: 'x'.repeat(1_001) },
-      { question: 'Sales?', clarification: { question: 'q' } }, { question: 'Sales?', clarification: 'Revenue' }]) {
+      { question: 'Sales?', clarifications: [{ question: 'q' }] }, { question: 'Sales?', clarifications: 'Revenue' }]) {
       expect(checkBody(ask, bad)).toBeNull()
     }
     expect(checkBody(ENGINE_ROUTES.askRun, { question: 'x' })).toBeNull() // run takes no body

@@ -74,6 +74,7 @@ class Workspace:
         self.version_ids: dict[str, list[str]] = {}  # version ids of those earlier versions
         self.asks: dict = {}  # 4C: questions asked this session (agents.storyteller.AskRecord)
         self._ask_ids = itertools.count(1)
+        self.meanings: dict[str, dict] = {}  # unclear words the user defined for this workspace (agents/meanings.py)
         self._context: tuple | None = None  # (views key, schema card) for the Storyteller
         self.queries: list[QueryRecord] = []  # every query run this session, with the table versions it used
         self._views_key: tuple | None = None

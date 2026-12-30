@@ -2,7 +2,7 @@
 
 import datetime as dt
 
-from engine.data.periods import column_kinds, label, time_axis, unit_of
+from engine.data.periods import column_kinds, label, show, time_axis, unit_of
 
 M = lambda y, m: dt.datetime(y, m, 1)  # noqa: E731
 
@@ -15,7 +15,20 @@ OLIST = [(M(2016, 9), 4), (M(2016, 10), 324), (M(2016, 12), 1)] + [
 def test_ids_and_codes_never_count_as_amounts():
     cols = ["order_id", "zip_code_prefix", "year", "orders", "price", "month", "state", "day"]
     types = ["BIGINT", "BIGINT", "BIGINT", "BIGINT", "DOUBLE", "TIMESTAMP", "VARCHAR", "DATE"]
-    assert column_kinds(cols, types) == ["id", "id", "id", "number", "number", "date", "text", "date"]
+    assert column_kinds(cols, types) == ["id", "id", "id", "number", "money", "date", "text", "date"]
+
+
+def test_shares_show_as_percentages_and_money_with_two_decimals():
+    cols = ["late_share", "revenue", "total", "n", "rate_of_growth", "payment_installments"]
+    types = ["DOUBLE"] * 6
+    rows = [[0.0811, 449863.6, 10.5, 3.0, 1.7, 2.9]]
+    kinds = column_kinds(cols, types, rows, [["late"], ["price"], ["price", "freight_value"], [], [], ["x"]])
+    # rate_of_growth holds 1.7, which is not a share; installments are a count even if summed.
+    assert kinds == ["share", "money", "money", "number", "number", "number"]
+    assert (show(0.0811, "share"), show(449863.6, "money"), show(45101, "number"), show(4.0864, "number")) == (
+        "8.1%", "449,863.60", "45,101", "4.09")
+    assert (show(0.0004, "share"), show(0.9996, "share"), show(1, "share"), show(1037, "id")) == (
+        "<0.1%", ">99.9%", "100.0%", "1037")
 
 
 def test_months_are_labelled_like_sep_2016():

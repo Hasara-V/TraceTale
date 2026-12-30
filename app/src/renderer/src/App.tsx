@@ -8,6 +8,7 @@ import {
   JoinSuggestion,
   AskOutcome,
   AskRecord,
+  Meaning,
   Preview,
   QueryOutcome,
   QueryRecord,
@@ -17,7 +18,7 @@ import {
   TableProfile,
   waitForJob
 } from './api'
-import { AskView, QueryChartView, QuerySqlView, QueryTableView } from './ask'
+import { AskView, NoResultYet, QueryChartView, QuerySqlView, QueryTableView } from './ask'
 import { FilePanel, JobList, JoinsView, Overview, PreviewTable, ProfileView, Splitter } from './components'
 
 interface TestResult {
@@ -89,6 +90,7 @@ export default function App(): React.JSX.Element {
   const [shownAsk, setShownAsk] = useState<string | undefined>()
   const [askJob, setAskJob] = useState<Job | undefined>()
   const [askError, setAskError] = useState<{ kind: string; message: string } | undefined>()
+  const [resultFor, setResultFor] = useState<AskRecord | undefined>() // a question shown with no result yet
   const [resultTab, setResultTab] = useState<ResultTab>('preview')
   const [jobs, setJobs] = useState<Record<string, Job>>({})
   const [messages, setMessages] = useState<string[]>([])
@@ -134,6 +136,19 @@ export default function App(): React.JSX.Element {
     setResultTab('table')
   }
 
+  /** Show a question in the Results panel: its own result, or "no result yet". Never another question's result. */
+  function showAskResult(rec: AskRecord): void {
+    setShownAsk(rec.id)
+    if (rec.query) {
+      setResultFor(undefined)
+      showResult(rec.query)
+    } else {
+      setShownQuery(undefined)
+      setResultFor(rec)
+      setResultTab('table')
+    }
+  }
+
   // 4C: a question (or the user's answer to a question back), or running a plan after approval.
   async function runAsk(start: () => Promise<{ job: Job<AskOutcome> }>): Promise<void> {
     setAskError(undefined)
@@ -153,16 +168,23 @@ export default function App(): React.JSX.Element {
       }
       const rec = out.ask
       setAsks((all) => [...all.filter((a) => a.id !== rec.id), rec])
-      setShownAsk(rec.id)
-      if (rec.query) showResult(rec.query)
+      showAskResult(rec)
     } catch (err) {
       setAskError({ kind: 'error', message: (err as Error).message })
     }
   }
 
-  const ask = (question: string, clarification?: { question: string; answer: string }): Promise<void> =>
-    runAsk(() => call('ask', undefined, clarification ? { question, clarification } : { question }))
+  const ask = (question: string, clarifications?: Meaning[], remember?: boolean): Promise<void> =>
+    runAsk(() => call('ask', undefined, { question, clarifications, remember: !!remember }))
   const approveAsk = (id: string): Promise<void> => runAsk(() => call('askRun', { askId: id }))
+  /** "Change" on a meaning: forget the kept choice and ask the question again, so TraceTale asks again. */
+  async function changeMeaning(a: AskRecord, family: string): Promise<void> {
+    await call('meaningForget', { family }).catch(() => undefined)
+    const others = (a.clarification ?? []).filter((m) => m.family !== family)
+    await ask(a.question, others.length ? others : undefined)
+  }
+  // The question each result answers, shown above it.
+  const questionOf = (q: QueryRecord): string | undefined => asks.find((a) => a.query?.id === q.id)?.question
 
   async function runQuery(sql: string): Promise<void> {
     setQueryError(undefined)
@@ -181,6 +203,7 @@ export default function App(): React.JSX.Element {
         return
       }
       setQueries((all) => [...all, out.query])
+      setResultFor(undefined)
       setShownQuery(out.query)
       setResultTab('table')
     } catch (err) {
@@ -451,14 +474,13 @@ export default function App(): React.JSX.Element {
             shownAsk={asks.find((a) => a.id === shownAsk)}
             askJob={askJob}
             askError={askError}
-            onAsk={(question, clarification) => void ask(question, clarification)}
+            onAsk={(question, clarifications, remember) => void ask(question, clarifications, remember)}
             onApprove={(id) => void approveAsk(id)}
-            onShowAsk={(a) => {
-              setShownAsk(a.id)
-              if (a.query) showResult(a.query)
-            }}
+            onChangeMeaning={(a, family) => void changeMeaning(a, family)}
+            onShowAsk={showAskResult}
             onRun={(sql) => void runQuery(sql)}
             onShow={(q) => {
+              setResultFor(undefined)
               setShownQuery(q)
               setResultTab('table')
             }}
@@ -509,21 +531,23 @@ export default function App(): React.JSX.Element {
               aria-selected={resultTab === t}
               className={`tab ${resultTab === t ? 'active' : ''}`}
               onClick={() => setResultTab(t)}
-              disabled={t !== 'preview' && !shownQuery}
+              disabled={t !== 'preview' && !shownQuery && !resultFor}
             >
               {label}
             </button>
           ))}
         </div>
         <JobList jobs={running} onStop={stop} />
-        {resultTab === 'preview' || !shownQuery ? (
+        {resultTab !== 'preview' && !shownQuery && resultFor ? (
+          <NoResultYet a={resultFor} />
+        ) : resultTab === 'preview' || !shownQuery ? (
           <PreviewTable preview={selected ? previews[selected] : undefined} cleaned={(current?.cleaned ?? 0) > 0} />
         ) : resultTab === 'table' ? (
-          <QueryTableView q={shownQuery} />
+          <QueryTableView q={shownQuery} question={questionOf(shownQuery)} />
         ) : resultTab === 'chart' ? (
-          <QueryChartView q={shownQuery} />
+          <QueryChartView q={shownQuery} question={questionOf(shownQuery)} />
         ) : (
-          <QuerySqlView q={shownQuery} />
+          <QuerySqlView q={shownQuery} question={questionOf(shownQuery)} />
         )}
       </aside>
     </div>

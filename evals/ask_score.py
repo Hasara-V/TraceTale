@@ -209,6 +209,8 @@ def main() -> int:
     g.add_argument("--expected", action="store_true")
     g.add_argument("--run", action="store_true")
     args = ap.parse_args()
+    if args.run and RESULTS.exists():  # the first score (8 of 10) is kept, never replaced
+        sys.exit(f"{RESULTS} already exists: the first run is never replaced.")
     with tempfile.TemporaryDirectory() as tmp:
         ws = load_workspace(Path(tmp) / "sessions")
         try:

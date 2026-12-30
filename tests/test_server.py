@@ -156,7 +156,22 @@ def test_ask_shows_a_plan_waits_for_approval_then_runs(loaded, tmp_path, monkeyp
     ask = done["result"]["ask"]
     assert ask["needs_approval"] and ask["query"] is None
     assert (ask["left_out"][0]["rows_left_out"], ask["left_out"][0]["rows_total"]) == (1, 41)
+    replies[:] = [json.dumps({"summary": "There are {r1.n} rows with a quantity. {note.left_out}"})]
     ran = wait(c, c.post(f"/workspace/ask/{ask['id']}/run", headers=auth()).json()["job"])["result"]
     assert ran["ok"] and ran["ask"]["query"]["rows"] == [[40]] and ran["ask"]["approved"]
+    assert ran["ask"]["summary"]["by"] == "ai" and ran["ask"]["summary"]["text"].startswith("There are 40 rows")
     assert c.post("/workspace/ask", json={"question": "  "}, headers=auth()).status_code == 400
     assert c.post("/workspace/ask/nope/run", headers=auth()).status_code == 400
+
+
+def test_unclear_words_are_asked_by_code_and_a_kept_meaning_can_be_forgotten(loaded, tmp_path, monkeypatch):
+    monkeypatch.setattr("engine.server.cache_dir", lambda: tmp_path / "cache")
+    c = loaded[0]
+    first = wait(c, c.post("/workspace/ask", json={"question": "What were total sales?"}, headers=auth()).json()["job"])
+    ask = first["result"]["ask"]
+    assert (ask["status"], ask["clarify_family"], ask["calls"]) == ("clarify", "money", 0)
+    answer = {"family": "money", "word": "sales", "question": ask["clarify_question"], "answer": "Number of rows"}
+    c.post("/workspace/ask", json={"question": "What were total sales?", "clarifications": [answer],
+                                   "remember": True}, headers=auth())
+    assert c.delete("/workspace/meanings/money", headers=auth()).json() == {"ok": True, "forgotten": True}
+    assert c.delete("/workspace/meanings/money", headers=auth()).json() == {"ok": True, "forgotten": False}

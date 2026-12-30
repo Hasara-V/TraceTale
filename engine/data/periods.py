@@ -3,6 +3,9 @@
 Code decides this, never the AI:
 - ID and code columns (order_id, zip_code_prefix, year) are never shown with
   thousands separators, even when they hold numbers.
+- Shares (a column named share, rate, ratio... whose values are all between 0
+  and 1) are shown as percentages: 0.0811 -> 8.1%. Money (a column named or
+  worked out from price, revenue, payment, freight...) has two decimals.
 - When the first column holds whole periods (days, weeks, months or years) in
   order, every period between the first and the last is listed. A period with
   no row in the result is a gap: it is never filled in with zero.
@@ -27,17 +30,65 @@ INCOMPLETE_SHARE = 0.5
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
-def column_kinds(columns: list[str], types: list[str]) -> list[str]:
-    """'id', 'number', 'date' or 'text' for each result column."""
+SHARE_NAME = re.compile(r"(^|_)(share|rate|ratio|pct|percent|percentage|proportion|fraction)(_|$)", re.IGNORECASE)
+MONEY_NAME = re.compile(r"price|revenue|sales|payment|paid|freight|amount|cost|value|spend|gmv|income|turnover",
+                        re.IGNORECASE)
+NOT_MONEY = re.compile(r"installment|count|number|qty|quantity|(^|_)n(_|$)|items|orders|score|rating|days|weight|"
+                       r"length|height|width|photos|lenght", re.IGNORECASE)
+
+
+def _money(name: str) -> bool:
+    return bool(MONEY_NAME.search(name)) and not NOT_MONEY.search(name)
+
+
+def column_kinds(columns: list[str], types: list[str], rows: list[list] | None = None,
+                 sources: list[list[str]] | None = None) -> list[str]:
+    """'id', 'number', 'money', 'share', 'date' or 'text' for each result column.
+
+    sources: for each column, the table columns it sums, averages or takes the
+    minimum or maximum of (sum(price) AS total -> ["price"]), so a total of
+    prices is money whatever it is called."""
     out = []
-    for c, t in zip(columns, types):
+    for i, (c, t) in enumerate(zip(columns, types)):
         if t.startswith(NUMERIC):
-            out.append("id" if ID_NAME.search(c) else "number")
+            if ID_NAME.search(c):
+                out.append("id")
+                continue
+            values = [r[i] for r in rows or [] if isinstance(r[i], (int, float)) and not isinstance(r[i], bool)]
+            src = (sources[i] if sources and i < len(sources) else None) or []
+            if SHARE_NAME.search(c) and values and all(0 <= v <= 1 for v in values):
+                out.append("share")
+            elif _money(c) or (src and all(_money(x) for x in src) and not NOT_MONEY.search(c)):
+                out.append("money")
+            else:
+                out.append("number")
         elif t.startswith(("DATE", "TIMESTAMP")):
             out.append("date")
         else:
             out.append("text")
     return out
+
+
+def show(v, kind: str | None) -> str:
+    """A value as the app shows it: 45,101 / 449,863.60 / 8.1% / codes exactly as stored."""
+    if v is None:
+        return "(empty)"
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return str(v)
+    if kind == "money":
+        return f"{v:,.2f}"
+    if kind == "share":
+        pct = v * 100
+        if 0 < pct < 0.1:
+            return "<0.1%"
+        if 99.9 < pct < 100:
+            return ">99.9%"
+        return f"{pct:.1f}%"
+    if kind == "number":
+        if isinstance(v, int) or float(v).is_integer():
+            return f"{int(v):,}"
+        return f"{v:,.2f}".rstrip("0").rstrip(".") if abs(v) >= 1 else f"{v:.4f}".rstrip("0").rstrip(".")
+    return str(v)
 
 
 def _as_datetime(v) -> dt.datetime | None:

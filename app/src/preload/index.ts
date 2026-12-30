@@ -9,9 +9,17 @@ export interface EngineStatus {
   message: string
 }
 
+export interface Clarification {
+  question: string
+  answer: string
+  family?: string // set when TraceTale's code asked about an unclear word
+  word?: string
+}
+
 export interface AskBody {
   question: string
-  clarification?: { question: string; answer: string }
+  clarifications?: Clarification[]
+  remember?: boolean // keep the meaning of an unclear word for this workspace
 }
 
 export type EngineRequestName =
@@ -31,6 +39,7 @@ export type EngineRequestName =
   | 'ask'
   | 'askRun'
   | 'askContext'
+  | 'meaningForget'
   | 'job'
   | 'jobCancel'
 

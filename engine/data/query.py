@@ -87,7 +87,7 @@ class QueryRecord:
     row_note: str  # what the row count means; never presents a cut result as a full total
     warnings: list[str] = field(default_factory=list)
     created: str = ""
-    column_kinds: list[str] = field(default_factory=list)  # id, number, date or text (periods.column_kinds)
+    column_kinds: list[str] = field(default_factory=list)  # id, number, money, share, date or text (periods)
     axis: dict | None = None  # time periods of the first column, with gaps and incomplete edges (periods.time_axis)
 
     def to_dict(self) -> dict:
@@ -354,6 +354,75 @@ def join_warnings(con, tree: exp.Expression, schema: dict, timeout: float = JOIN
                                    "Name the table for each column, for example orders.order_id.")]
 
 
+def output_sources(tree: exp.Expression) -> list[list[str]]:
+    """For each output column, the table columns it sums, averages or takes the min or max of."""
+    if not isinstance(tree, exp.Select):
+        return []
+    out = []
+    for p in tree.selects:
+        aggs = [a for a in p.find_all(exp.Sum, exp.Avg, exp.Min, exp.Max)]
+        if aggs:
+            out.append([c.name for a in aggs for c in a.find_all(exp.Column)])
+        else:
+            out.append([c.name for c in p.find_all(exp.Column)] if not list(p.find_all(exp.Count)) else [])
+    return out
+
+
+class _JoinLosses(_JoinCheck):
+    """Rows an inner join drops because they find no match on the other side, counted on each side.
+
+    A LEFT join keeps every left row, so only its right side could lose rows, and those are not rows the
+    query reads; it is not counted. A join TraceTale cannot test gives lost=None ("could not be counted")."""
+
+    def run(self) -> list[dict]:
+        found: list[dict] = []
+        for scope in self.scopes:
+            if not isinstance(scope.expression, exp.Select):
+                continue
+            for join in scope.expression.args.get("joins") or []:
+                side = (join.side or "").upper()
+                if side in ("LEFT", "RIGHT", "FULL") or (join.kind or "").upper() == "CROSS":
+                    continue
+                pairs = self.pairs(scope, join)
+                if not pairs:
+                    lb = self.label(scope, join.this.alias_or_name)
+                    found.append({"side": lb, "other": "the rest of the query", "on": f"join with {lb}",
+                                  "lost": None, "total": None})
+                    continue
+                for (a, b), cols in pairs.items():
+                    on = " and ".join(f"{self.label(scope, a)}.{x} = {self.label(scope, b)}.{y}" for x, y in cols)
+                    for mine, other, keys in ((a, b, cols), (b, a, [(y, x) for x, y in cols])):
+                        found.append(self.count(scope, mine, other, keys, on))
+        return found
+
+    def count(self, scope, mine: str, other: str, keys: list[tuple[str, str]], on: str) -> dict:
+        out = {"side": self.label(scope, mine), "other": self.label(scope, other), "on": on, "lost": None,
+               "total": None}
+        rm, ro = self.relation(scope, mine), self.relation(scope, other)
+        if rm is None or ro is None:
+            return out
+        match = " AND ".join(f'__o."{y}" = __m."{x}"' for x, y in keys)
+        sql = (f"{self.prefix}SELECT count(*), count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM {ro} AS __o "
+               f"WHERE {match})) FROM {rm} AS __m")
+        try:
+            total, lost = _timed(self.con, sql, self.timeout).fetchone()
+        except duckdb.Error:
+            return out
+        out.update(lost=int(lost), total=int(total), sql=sql)
+        return out
+
+
+def join_losses(con, tree: exp.Expression, schema: dict, timeout: float = JOIN_CHECK_SECONDS) -> list[dict]:
+    """[{side, other, on, lost, total}] for every inner join: rows of `side` with no match in `other`."""
+    if not any(True for _ in tree.find_all(exp.Join)):
+        return []
+    try:
+        return _JoinLosses(con, tree, schema, timeout).run()
+    except Exception:  # sqlglot could not work out which table each column comes from
+        return [{"side": "a joined table", "other": "the rest of the query", "on": "a join", "lost": None,
+                 "total": None}]
+
+
 def view_schema(con, used: list[str]) -> dict:
     return {SCHEMA: {n: {r[0]: str(r[1]) for r in con.execute(f"DESCRIBE {SCHEMA}.{q(n)}").fetchall()} for n in used}}
 
@@ -455,5 +524,6 @@ def run_query(cur: duckdb.DuckDBPyConnection, sql: str, names: dict[str, str], t
         rows=[[_json(v) for v in r] for r in rows], shown_rows=len(rows), truncated=truncated, total_rows=total,
         row_limit=row_limit, ms=ms, tables=uses, data_label=label, row_note=note,
         warnings=join_warnings(cur, tree, view_schema(cur, used)), created=dt.datetime.now().isoformat(timespec="seconds"),
-        column_kinds=column_kinds(columns, types), axis=time_axis(columns, types, rows, truncated=truncated),
+        column_kinds=column_kinds(columns, types, rows, output_sources(tree)),
+        axis=time_axis(columns, types, rows, truncated=truncated),
     )

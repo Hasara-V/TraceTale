@@ -1281,3 +1281,108 @@ button:focus-visible,
   background: var(--warn-bg);
   color: var(--warn);
 }
+
+/* 4D: which question a result answers, the traced summary and where each number comes from. */
+.result-question {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.no-result {
+  padding-top: 12px;
+}
+
+.meanings {
+  margin: 0;
+  padding: 4px 10px 4px 26px;
+  border-radius: 4px;
+  background: var(--brand-soft);
+}
+
+.keep-meaning {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.summary {
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.summary h4 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.summary-text {
+  margin: 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.summary-label {
+  margin: 0;
+}
+
+.traced {
+  font: inherit;
+  color: var(--brand-2);
+  background: var(--brand-soft);
+  border: 0;
+  border-bottom: 1px dotted var(--brand-2);
+  border-radius: 2px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.traced.note {
+  color: var(--text);
+  background: transparent;
+  border-bottom-color: var(--muted);
+  text-align: left;
+}
+
+.traced.open {
+  outline: 2px solid var(--brand-2);
+}
+
+.trace {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.trace p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.trace-scroll {
+  overflow-x: auto;
+}
+
+.trace-row {
+  width: auto;
+}
+
+/* Options offered by TraceTale can be long ("Revenue from item prices plus freight (sum of ...)"): wrap them. */
+.clarify .row-actions {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.clarify .btn.secondary {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  max-width: 100%;
+}

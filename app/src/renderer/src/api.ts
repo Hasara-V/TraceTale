@@ -148,7 +148,7 @@ export interface QueryRecord {
   row_note: string
   warnings: string[]
   created: string
-  column_kinds: ('id' | 'number' | 'date' | 'text')[]
+  column_kinds: ('id' | 'number' | 'money' | 'share' | 'date' | 'text')[]
   axis: TimeAxis | null
 }
 
@@ -160,13 +160,56 @@ export interface LeftOut {
   rows_total: number | null
   after_filters: boolean
   explained: boolean // false: a condition in the SQL that the plan does not list
+  kind: 'condition' | 'declared' | 'join' | 'having'
+  joined_with: string[]
+  count_sql: string | null
+}
+
+export interface Meaning {
+  family?: string
+  word?: string
+  question: string
+  answer: string
+  saved?: boolean // kept for this workspace
+}
+
+/** 4D: where one number in the summary comes from. */
+export interface Trace {
+  query: string
+  sql: string
+  row?: number | null
+  columns?: string[]
+  values?: string[] | null
+  formula?: string | null
+  inputs?: { ref: string; label: string; value: string }[]
+  says?: string
+  count_sql?: string[]
+  written_by?: string
+}
+
+export interface SummarySegment {
+  text: string
+  ref?: string
+  note?: string
+  trace?: Trace
+}
+
+export interface Summary {
+  by: 'ai' | 'ai_rewrite' | 'code'
+  label: string
+  segments: SummarySegment[]
+  text: string
+  problems: string[]
+  rewrite_problems: string[]
+  sent: unknown
+  calls: number
 }
 
 /** 4C: one question, its plan in plain words, the checked SQL and (once run) its result. */
 export interface AskRecord {
   id: string
   question: string
-  clarification: { question: string; answer: string } | null
+  clarification: Meaning[] | null
   status: 'plan' | 'clarify' | 'cannot_answer' | 'failed'
   model: string
   versions: Record<string, string>
@@ -176,9 +219,13 @@ export interface AskRecord {
   attempts: { sql: string | null; error: string }[]
   clarify_question: string | null
   options: string[]
+  clarify_family: string | null // set when TraceTale's code asked about an unclear word
+  clarify_word: string | null
+  meanings: Meaning[]
   reason: string | null
   measure: { name: string; definition: string } | null
   tables: string[]
+  grouping: string[] // read from the SQL by code; empty = one total
   filters: { description: string; condition: string }[]
   left_out: LeftOut[]
   assumptions: string[]
@@ -188,6 +235,7 @@ export interface AskRecord {
   needs_approval: boolean
   approved: boolean
   query: QueryRecord | null
+  summary: Summary | null
   error: string | null
   created: string
 }
@@ -204,10 +252,18 @@ export interface TimeAxis {
   notes: string[]
 }
 
-/** A result value for display: thousands separators for amounts, never for IDs or codes. */
+/** A result value for display: separators for amounts (never IDs or codes), money with two decimals, shares as %. */
 export function showValue(v: string | number | boolean | null, kind?: string): string {
   if (v === null) return ''
-  if (typeof v !== 'number' || kind !== 'number') return String(v)
+  if (typeof v !== 'number') return String(v)
+  if (kind === 'money') return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  if (kind === 'share') {
+    const pct = v * 100
+    if (pct > 0 && pct < 0.1) return '<0.1%'
+    if (pct > 99.9 && pct < 100) return '>99.9%'
+    return `${pct.toFixed(1)}%`
+  }
+  if (kind !== 'number') return String(v)
   return v.toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) >= 1 ? 2 : 4 })
 }
 

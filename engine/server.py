@@ -47,11 +47,14 @@ class QueryRequest(BaseModel):
 class Clarification(BaseModel):
     question: str
     answer: str
+    family: str | None = None  # set when TraceTale's code asked about an unclear word (agents/meanings.py)
+    word: str | None = None
 
 
 class AskRequest(BaseModel):
     question: str
-    clarification: Clarification | None = None
+    clarifications: list[Clarification] = []
+    remember: bool = False  # keep the meaning of an unclear word for this workspace
 
 
 def create_app(
@@ -203,7 +206,15 @@ def create_app(
 
         return {"job": jobs.start("query", work, safe_errors=(WorkspaceError,)).view()}
 
-    # 4C: a question becomes a plan and one SELECT. Rows left out wait for approval (ask/{id}/run).
+    # 4C/4D: a question becomes a plan, one SELECT and a traced summary. Rows left out wait for approval
+    # (ask/{id}/run).
+    def storyteller() -> Storyteller:
+        """A Storyteller; without a working model it still asks about unclear words and writes plain summaries."""
+        try:
+            return Storyteller(ws, llm_factory(use_cache=False), KeyedCache(cache_dir() / "ask"))
+        except LLMError as e:
+            return Storyteller(ws, None, None, e)
+
     @app.get("/workspace/ask-context")
     def ask_context():
         return {"card": schema_card(ws), "max_question": MAX_QUESTION}
@@ -214,17 +225,15 @@ def create_app(
             question = check_question(body.question)
         except ValueError as e:
             raise WorkspaceError(str(e)) from e
-        clar = None
-        if body.clarification:
-            clar = {"question": body.clarification.question[:500], "answer": body.clarification.answer[:500]}
+        clar = [{k: (v[:500] if isinstance(v, str) else v) for k, v in c.model_dump().items() if v is not None}
+                for c in body.clarifications[:4]]
 
         def work(job):
             job.set_step("Asking the AI for a plan and SQL")
             cur = ws.cursor()
             job.on_cancel(cur.interrupt)
             try:
-                teller = Storyteller(ws, llm_factory(use_cache=False), KeyedCache(cache_dir() / "ask"))
-                return {"ok": True, "ask": teller.ask(question, clar, cur).to_dict()}
+                return {"ok": True, "ask": storyteller().ask(question, clar, cur, remember=body.remember).to_dict()}
             except LLMError as e:
                 return {"ok": False, "kind": "ai", "message": e.message}
             except QueryError as e:
@@ -244,11 +253,16 @@ def create_app(
             job.on_cancel(cur.interrupt)
             try:
                 rec.approved = True
-                return {"ok": True, "ask": Storyteller(ws, None, None).run(rec, cur).to_dict()}
+                return {"ok": True, "ask": storyteller().run(rec, cur).to_dict()}
             except QueryError as e:
                 return {"ok": False, "kind": e.kind, "message": e.message}
 
         return {"job": jobs.start("query", work, safe_errors=(WorkspaceError,)).view()}
+
+    @app.delete("/workspace/meanings/{family}")
+    def forget_meaning(family: str):
+        """'Change' on a kept meaning: forget it, so the next question asks again."""
+        return {"ok": True, "forgotten": ws.meanings.pop(family, None) is not None}
 
     @app.get("/workspace/query-tables")
     def query_tables():

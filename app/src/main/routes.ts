@@ -3,7 +3,7 @@
 
 export interface EngineRoute {
   method: 'GET' | 'POST' | 'DELETE'
-  path: string // may contain :tableId, :jobId or :askId
+  path: string // may contain :tableId, :jobId, :askId or :family
   timeoutMs: number
   body?: 'findings' | 'sql' | 'ask' // the only request bodies: ticked finding ids, one SQL text, or one question
 }
@@ -26,6 +26,7 @@ export const ENGINE_ROUTES = {
   ask: { method: 'POST', path: '/workspace/ask', timeoutMs: 10_000, body: 'ask' },
   askRun: { method: 'POST', path: '/workspace/ask/:askId/run', timeoutMs: 10_000 },
   askContext: { method: 'GET', path: '/workspace/ask-context', timeoutMs: 120_000 },
+  meaningForget: { method: 'DELETE', path: '/workspace/meanings/:family', timeoutMs: 10_000 },
   job: { method: 'GET', path: '/jobs/:jobId', timeoutMs: 10_000 },
   jobCancel: { method: 'POST', path: '/jobs/:jobId/cancel', timeoutMs: 10_000 }
 } as const satisfies Record<string, EngineRoute>
@@ -56,6 +57,8 @@ const MAX_FINDING_ID = 1_000
 const MAX_SQL_CHARS = 20_000 // the engine checks the SQL itself; this only bounds the size
 const MAX_QUESTION_CHARS = 1_000
 const MAX_CLARIFY_CHARS = 500
+const MAX_CLARIFICATIONS = 4
+const FAMILY = /^[a-z]{1,20}$/
 
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max
 
@@ -63,12 +66,21 @@ const text = (v: unknown, max: number): v is string => typeof v === 'string' && 
 export function checkBody(route: EngineRoute, body: unknown): unknown {
   if (!route.body) return body === undefined || body === null ? undefined : null
   if (route.body === 'ask') {
-    const b = (body && typeof body === 'object' ? body : {}) as { question?: unknown; clarification?: unknown }
+    const b = (body && typeof body === 'object' ? body : {}) as { question?: unknown; clarifications?: unknown; remember?: unknown }
     if (!text(b.question, MAX_QUESTION_CHARS)) return null
-    if (b.clarification === undefined || b.clarification === null) return { question: b.question }
-    const c = (typeof b.clarification === 'object' ? b.clarification : {}) as { question?: unknown; answer?: unknown }
-    if (!text(c.question, MAX_CLARIFY_CHARS) || !text(c.answer, MAX_CLARIFY_CHARS)) return null
-    return { question: b.question, clarification: { question: c.question, answer: c.answer } }
+    if (b.remember !== undefined && typeof b.remember !== 'boolean') return null
+    const out: { question: string; remember: boolean; clarifications?: unknown[] } = { question: b.question, remember: b.remember === true }
+    if (b.clarifications === undefined || b.clarifications === null) return out
+    if (!Array.isArray(b.clarifications) || b.clarifications.length > MAX_CLARIFICATIONS) return null
+    const list = []
+    for (const raw of b.clarifications) {
+      const c = (raw && typeof raw === 'object' ? raw : {}) as { question?: unknown; answer?: unknown; family?: unknown; word?: unknown }
+      if (!text(c.question, MAX_CLARIFY_CHARS) || !text(c.answer, MAX_CLARIFY_CHARS)) return null
+      if (c.family !== undefined && (typeof c.family !== 'string' || !FAMILY.test(c.family))) return null
+      if (c.word !== undefined && !text(c.word, 40)) return null
+      list.push({ question: c.question, answer: c.answer, ...(c.family ? { family: c.family } : {}), ...(c.word ? { word: c.word } : {}) })
+    }
+    return { ...out, clarifications: list }
   }
   if (route.body === 'sql') {
     const sql = body && typeof body === 'object' ? (body as { sql?: unknown }).sql : undefined

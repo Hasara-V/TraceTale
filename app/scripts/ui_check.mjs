@@ -334,6 +334,37 @@ else fail(`sent card leaks values: ${JSON.stringify(leaks).slice(0, 200)}`)
 if (shots) await page.screenshot({ path: path.join(shots, '10-ask-sent.png') })
 await layout('ask')
 
+// Fix 6: shares read as 97.0%, money has two decimals.
+const share = await runSql("SELECT avg(CASE WHEN order_status = 'delivered' THEN 1.0 ELSE 0.0 END) AS delivered_share FROM olist_orders_dataset")
+if (share.first === '1 97.0%') ok(`share shown as a percentage: "${share.first}"`)
+else fail(`share: ${JSON.stringify(share)}`)
+const money = await runSql('SELECT sum(price) AS revenue FROM olist_order_items_dataset')
+if (money.first === '1 13,591,643.70') ok(`money shown with two decimals: "${money.first}"`)
+else fail(`money: ${JSON.stringify(money)}`)
+// Fix 3: every result says which question it answers, or that it came from the SQL box.
+const sqlQuestion = await page.locator('.panel.results').getByTestId('result-question').innerText()
+if (sqlQuestion.includes('Your SQL query')) ok(`result names its source: "${sqlQuestion}"`)
+else fail(`result source: "${sqlQuestion}"`)
+
+// Fix 1: "sales" is asked about by TraceTale's code, before any AI call, with options the data supports.
+await page.getByRole('tab', { name: 'Ask' }).click()
+await page.locator('#question').fill('What were total sales in 2017?')
+await page.getByRole('button', { name: 'Ask', exact: true }).click()
+await page.getByTestId('clarify').waitFor({ timeout: 60_000 })
+const clarify = await page.getByTestId('clarify').innerText()
+const sentLine = await page.getByTestId('ask-card').getByText(/^Sent to Gemini/).innerText()
+if (clarify.includes('asked by TraceTale') && clarify.includes('without freight') && clarify.includes('plus freight') &&
+    clarify.includes('Use this meaning for every question')) ok('"sales" is asked about by code, with freight in or out')
+else fail(`clarify: ${clarify}`)
+if (sentLine.includes('nothing was sent')) ok(`no AI call for the question back: "${sentLine}"`)
+else fail(`question back made an AI call: "${sentLine}"`)
+// Fix 3: the Results panel shows this question with no result yet, never the last SQL result.
+const noResult = await page.locator('.panel.results').getByTestId('no-result').innerText()
+if (noResult.includes('What were total sales in 2017?') && noResult.includes('No result yet')) ok('Results panel: no old result for a question waiting for an answer')
+else fail(`Results panel while waiting: ${noResult}`)
+if (shots) await page.screenshot({ path: path.join(shots, '11-ask-sales-clarify.png') })
+await layout('ask-clarify')
+
 const closed = app.waitForEvent('close')
 await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible())?.close())
 await closed

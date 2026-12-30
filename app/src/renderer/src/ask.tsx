@@ -1,12 +1,13 @@
 // The split screen: questions and the read-only "Advanced: Run SQL" box in the middle,
-// the result (table, chart, SQL) on the right. Every result says which data it used.
+// the result (table, chart, SQL) on the right. Every result says which data it used and which question
+// it answers. Each number in a summary can be clicked to see its SQL, its result row and any formula.
 
 import { BarChart, LineChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import * as echarts from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useEffect, useRef, useState } from 'react'
-import { AskRecord, call, fmt, isNumericType, Job, LeftOut, plural, QueryRecord, QueryTable, showValue } from './api'
+import { AskRecord, call, fmt, isNumericType, Job, LeftOut, Meaning, plural, QueryRecord, QueryTable, showValue, Summary, Trace } from './api'
 import { Cell } from './components'
 
 echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TitleComponent, TooltipComponent, CanvasRenderer])
@@ -39,9 +40,25 @@ function RowNote({ q }: { q: QueryRecord }): React.JSX.Element {
   )
 }
 
-function ResultHead({ q }: { q: QueryRecord }): React.JSX.Element {
+/** Which question a result answers, or that it came from the SQL box. Shown above every result. */
+export function ResultQuestion({ question }: { question?: string }): React.JSX.Element {
+  return (
+    <p className="result-question small" data-testid="result-question">
+      {question ? (
+        <>
+          Question: <b>{question}</b>
+        </>
+      ) : (
+        <>Your SQL query (Advanced: Run SQL)</>
+      )}
+    </p>
+  )
+}
+
+function ResultHead({ q, question }: { q: QueryRecord; question?: string }): React.JSX.Element {
   return (
     <div className="result-head">
+      <ResultQuestion question={question} />
       <div className="result-title">
         <DataLabel q={q} />
         <span className="mono small muted">{q.id}</span>
@@ -60,7 +77,7 @@ function ResultHead({ q }: { q: QueryRecord }): React.JSX.Element {
 // ---------------------------------------------------------------- ask (middle)
 
 type Problem = { kind: string; message: string }
-type Clarify = { question: string; answer: string }
+export type AskFn = (question: string, clarifications?: Meaning[], remember?: boolean) => void
 
 /** Exactly what TraceTale sends to Gemini about the data, loaded when opened. */
 function SentToGemini(): React.JSX.Element {
@@ -93,10 +110,15 @@ function SentToGemini(): React.JSX.Element {
 }
 
 function LeftOutRow({ lo }: { lo: LeftOut }): React.JSX.Element {
+  const where = `${lo.table}${lo.joined_with.length ? ` joined with ${lo.joined_with.join(', ')}` : ''}`
   const counted =
     lo.rows_left_out === null || lo.rows_total === null
-      ? 'TraceTale could not count these rows.'
-      : `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} ${lo.after_filters ? 'kept by the filters' : 'rows'} in ${lo.table} left out (counted by TraceTale).`
+      ? lo.kind === 'having'
+        ? 'This condition drops whole groups; TraceTale could not count them.'
+        : 'TraceTale could not count these rows.'
+      : lo.kind === 'join'
+        ? `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} in ${lo.table} find no match in ${lo.joined_with.join(', ')} and drop out (counted by TraceTale, before the filters).`
+        : `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} ${lo.after_filters ? 'rows kept by the filters' : 'rows'} in ${where} left out (counted by TraceTale).`
   return (
     <li className={lo.explained ? '' : 'unexplained'}>
       {lo.description} <span className="mono small">{lo.condition}</span>
@@ -111,27 +133,161 @@ function PlanList({ items, render }: { items: unknown[]; render: () => React.Rea
   return items.length ? <ul>{render()}</ul> : <>None</>
 }
 
+/** The meanings of unclear words this answer uses, each with a way to change it. */
+function Meanings(props: { a: AskRecord; running: boolean; onChange: (family: string) => void }): React.JSX.Element | null {
+  const used = props.a.meanings.filter((m) => m.family)
+  const other = (props.a.clarification ?? []).filter((m) => !m.family)
+  if (!used.length && !other.length) return null
+  return (
+    <ul className="meanings small" data-testid="meanings">
+      {used.map((m) => (
+        <li key={m.family}>
+          &ldquo;{m.word ?? m.family}&rdquo; means: <b>{m.answer}</b>
+          {m.saved ? ' (your choice for this workspace)' : ''}{' '}
+          <button type="button" className="link small" disabled={props.running} onClick={() => props.onChange(m.family!)}>
+            Change
+          </button>
+        </li>
+      ))}
+      {other.map((m) => (
+        <li key={m.question}>
+          You answered &ldquo;{m.question}&rdquo; with <b>{m.answer}</b>.
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** One number's trace: its SQL, the exact result row, and the formula and inputs when code worked it out. */
+function TraceBox({ t, text }: { t: Trace; text: string }): React.JSX.Element {
+  const what = t.says ? `is the ${t.says}.` : t.written_by ? 'was written by TraceTale from its own counts.' : `comes from result ${t.query}.`
+  return (
+    <div className="trace small" data-testid="trace">
+      <p>
+        <b>{text}</b> {what}
+      </p>
+      {t.formula && (
+        <p data-testid="trace-formula">
+          Formula: <span className="mono">{t.formula}</span>
+        </p>
+      )}
+      {t.inputs && t.inputs.length > 0 && <p>Inputs: {t.inputs.map((i) => `${i.label} = ${i.value}`).join('; ')}</p>}
+      {t.columns && t.values && (
+        <div className="trace-scroll">
+          <table className="grid trace-row" data-testid="trace-row">
+            <thead>
+              <tr>
+                <th className="num">Row</th>
+                {t.columns.map((c) => (
+                  <th key={c} className="mono">
+                    {c}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="num">{(t.row ?? 0) + 1}</td>
+                {t.values.map((v, i) => (
+                  <td key={i} className="mono">
+                    {v}
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="muted">SQL of result {t.query}:</p>
+      <pre className="sql-block">{t.sql}</pre>
+      {t.count_sql && t.count_sql.length > 0 && <p className="muted">Counted with:</p>}
+      {t.count_sql?.map((c) => (
+        <pre key={c} className="sql-block">
+          {c}
+        </pre>
+      ))}
+    </div>
+  )
+}
+
+/** 4D: the summary, with every number filled in by code and clickable. */
+function SummaryView({ s }: { s: Summary }): React.JSX.Element {
+  const [open, setOpen] = useState<number | null>(null)
+  const shown = open === null ? undefined : s.segments[open]
+  const caught = [...s.problems, ...s.rewrite_problems]
+  return (
+    <div className={`summary ${s.by}`} data-testid="summary" data-by={s.by}>
+      <h4>Summary</h4>
+      <p className="summary-text" data-testid="summary-text">
+        {s.segments.map((seg, i) =>
+          seg.trace ? (
+            <button
+              key={i}
+              type="button"
+              className={`traced ${seg.note ? 'note' : 'value'} ${open === i ? 'open' : ''}`}
+              title="Show where this comes from"
+              onClick={() => setOpen(open === i ? null : i)}
+            >
+              {seg.text}
+            </button>
+          ) : (
+            <span key={i}>{seg.text}</span>
+          )
+        )}
+      </p>
+      <p className={`small summary-label ${s.by === 'code' ? 'warn-text' : 'muted'}`} data-testid="summary-label">
+        {s.label} Click a number to see where it comes from.
+      </p>
+      {shown?.trace && <TraceBox t={shown.trace} text={shown.text} />}
+      {caught.length > 0 && (
+        <details className="small">
+          <summary>{s.by === 'code' ? 'Why the AI summary was not shown' : 'What the checker caught in the first AI summary'}</summary>
+          <ul>
+            {caught.map((p, i) => (
+              <li key={i}>{p}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <details className="small">
+        <summary>Sent to Gemini for the summary</summary>
+        {s.sent ? (
+          <pre className="sql-block sent-json" data-testid="summary-sent">
+            {JSON.stringify(s.sent, null, 1)}
+          </pre>
+        ) : (
+          <p className="muted">Nothing: this result was not sent.</p>
+        )}
+      </details>
+    </div>
+  )
+}
+
 function AskCard(props: {
   a: AskRecord
   running: boolean
-  onAsk: (question: string, clarification?: Clarify) => void
+  onAsk: AskFn
   onApprove: (id: string) => void
+  onChangeMeaning: (a: AskRecord, family: string) => void
 }): React.JSX.Element {
   const { a } = props
   const [other, setOther] = useState('')
-  const answer = (text: string): void => props.onAsk(a.question, { question: a.clarify_question ?? '', answer: text })
+  const [keep, setKeep] = useState(true)
+  const answer = (text: string): void => {
+    const mine: Meaning = { question: a.clarify_question ?? '', answer: text }
+    if (a.clarify_family) Object.assign(mine, { family: a.clarify_family, word: a.clarify_word ?? a.clarify_family })
+    const earlier = (a.clarification ?? []).map(({ question, answer, family, word }) => ({ question, answer, family, word }))
+    props.onAsk(a.question, [...earlier, mine], !!a.clarify_family && keep)
+  }
   return (
     <section className="ask-card" data-testid="ask-card" data-status={a.status}>
       <h3 className="ask-q">{a.question}</h3>
-      {a.clarification && (
-        <p className="small muted">
-          You answered &ldquo;{a.clarification.question}&rdquo; with <b>{a.clarification.answer}</b>.
-        </p>
-      )}
+      <Meanings a={a} running={props.running} onChange={(f) => props.onChangeMeaning(a, f)} />
       {a.status === 'clarify' && (
         <div className="clarify" data-testid="clarify">
           <p>
             <b>One question first:</b> {a.clarify_question}
+            {a.clarify_family && <span className="small muted"> (asked by TraceTale, not the AI)</span>}
           </p>
           <div className="row-actions">
             {a.options.map((o) => (
@@ -152,6 +308,12 @@ function AskCard(props: {
               Answer
             </button>
           </div>
+          {a.clarify_family && (
+            <label className="small keep-meaning">
+              <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> Use this meaning for every
+              question in this workspace
+            </label>
+          )}
         </div>
       )}
       {a.status === 'cannot_answer' && (
@@ -173,6 +335,10 @@ function AskCard(props: {
             <dt>Measure</dt>
             <dd data-testid="measure">
               <b>{a.measure?.name}</b>: {a.measure?.definition}
+            </dd>
+            <dt>Grouped by</dt>
+            <dd data-testid="grouping" title="Read from the SQL by TraceTale">
+              {a.grouping.length ? a.grouping.join(', ') : 'Nothing: one total'}
             </dd>
             <dt>Filters</dt>
             <dd>
@@ -219,6 +385,7 @@ function AskCard(props: {
               {a.approved ? ', run after your approval' : ''}.
             </p>
           )}
+          {a.summary && <SummaryView s={a.summary} />}
         </div>
       )}
       {a.attempts.length > 0 && (
@@ -235,8 +402,13 @@ function AskCard(props: {
       )}
       <details className="small">
         <summary>
-          Sent to Gemini ({a.calls === 0 ? 'answer reused from the cache, no new call' : plural(a.calls, 'call')}, model{' '}
-          {a.model})
+          Sent to Gemini (
+          {a.sent.length === 0
+            ? 'nothing was sent'
+            : a.calls === 0
+              ? 'answer reused from the cache, no new call'
+              : plural(a.calls, 'call')}
+          {a.model ? `, model ${a.model}` : ''})
         </summary>
         {a.sent.map((text, i) => (
           <pre key={i} className="sql-block sent-json">
@@ -257,8 +429,9 @@ export function AskView(props: {
   shownAsk?: AskRecord
   askJob?: Job
   askError?: Problem
-  onAsk: (question: string, clarification?: Clarify) => void
+  onAsk: AskFn
   onApprove: (id: string) => void
+  onChangeMeaning: (a: AskRecord, family: string) => void
   onShowAsk: (a: AskRecord) => void
   onRun: (sql: string) => void
   onShow: (q: QueryRecord) => void
@@ -302,7 +475,8 @@ export function AskView(props: {
           </button>
         </div>
         <p className="muted small">
-          The AI writes a plan and one read-only SELECT; TraceTale checks and runs it. No written summary yet.
+          The AI writes a plan and one read-only SELECT; TraceTale checks and runs it. Then the AI writes a short summary
+          in which TraceTale fills in and checks every number.
         </p>
         <SentToGemini />
         {props.askError && (
@@ -311,7 +485,16 @@ export function AskView(props: {
             {props.askError.message}
           </div>
         )}
-        {props.shownAsk && <AskCard a={props.shownAsk} running={asking} onAsk={props.onAsk} onApprove={props.onApprove} />}
+        {props.shownAsk && (
+          <AskCard
+            key={props.shownAsk.id}
+            a={props.shownAsk}
+            running={asking}
+            onAsk={props.onAsk}
+            onApprove={props.onApprove}
+            onChangeMeaning={props.onChangeMeaning}
+          />
+        )}
         {props.asks.length > 1 && (
           <div className="ask-history">
             <span className="muted small">Questions this session:</span>
@@ -405,12 +588,30 @@ export function AskView(props: {
 
 // ---------------------------------------------------------------- results (right)
 
-export function QueryTableView({ q }: { q: QueryRecord }): React.JSX.Element {
+/** The Results panel for a question that has no result yet: never another question's result. */
+export function NoResultYet({ a }: { a: AskRecord }): React.JSX.Element {
+  const why =
+    a.status === 'clarify'
+      ? 'TraceTale needs your answer to a question first.'
+      : a.status === 'cannot_answer'
+        ? 'The data cannot answer this question.'
+        : a.status === 'failed'
+          ? 'This question failed, so there is no result.'
+          : 'This plan is waiting for your approval. Nothing has run yet.'
+  return (
+    <div className="view no-result" data-testid="no-result">
+      <ResultQuestion question={a.question} />
+      <p className="muted">No result yet. {why}</p>
+    </div>
+  )
+}
+
+export function QueryTableView({ q, question }: { q: QueryRecord; question?: string }): React.JSX.Element {
   const numeric = q.types.map(isNumericType)
   return (
     <div className="preview-wrap">
       <div className="pad">
-        <ResultHead q={q} />
+        <ResultHead q={q} question={question} />
       </div>
       <div className="preview-scroll" tabIndex={0} aria-label="Query result">
         <table className="grid preview">
@@ -442,10 +643,10 @@ export function QueryTableView({ q }: { q: QueryRecord }): React.JSX.Element {
   )
 }
 
-export function QuerySqlView({ q }: { q: QueryRecord }): React.JSX.Element {
+export function QuerySqlView({ q, question }: { q: QueryRecord; question?: string }): React.JSX.Element {
   return (
     <div className="view sql-view">
-      <ResultHead q={q} />
+      <ResultHead q={q} question={question} />
       <h4>You wrote</h4>
       <pre className="sql-block">{q.sql}</pre>
       <h4>Run as (after the checks)</h4>
@@ -464,7 +665,7 @@ export function QuerySqlView({ q }: { q: QueryRecord }): React.JSX.Element {
   )
 }
 
-export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
+export function QueryChartView({ q, question }: { q: QueryRecord; question?: string }): React.JSX.Element {
   const el = useRef<HTMLDivElement>(null)
   const [kind, setKind] = useState<'bar' | 'line'>(() => (/DATE|TIME/.test(q.types[0] ?? '') ? 'line' : 'bar'))
   const ys = q.types.map((t, i) => (i > 0 && isNumericType(t) ? i : -1)).filter((i) => i > 0).slice(0, MAX_SERIES)
@@ -480,7 +681,9 @@ export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
     const labels = shown.map((r, k) =>
       axis?.periods ? axis.periods[k].label : r === null ? '' : q.rows[r][0] === null ? '(empty)' : cellText(q, r, 0)
     )
-    const fmtNum = (v: unknown): string => (typeof v === 'number' ? showValue(v, 'number') : '–')
+    // One kind for the value axis: shares as %, money with two decimals, counts with separators.
+    const yKind = q.column_kinds?.[ys[0]] ?? 'number'
+    const fmtNum = (v: unknown): string => (typeof v === 'number' ? showValue(v, yKind) : '–')
     chart.setOption({
       animation: false,
       // Tooltips drawn on the canvas: no HTML with inline styles, so the strict CSP stays as it is.
@@ -489,7 +692,7 @@ export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
       grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true },
       // Periods that may be incomplete are marked with * on the axis and drawn faded.
       xAxis: { type: 'category', data: labels.map((l) => (incomplete.has(l) ? `${l}*` : l)) },
-      yAxis: { type: 'value', axisLabel: { formatter: (v: number) => showValue(v, 'number') } },
+      yAxis: { type: 'value', axisLabel: { formatter: (v: number) => showValue(v, yKind === 'money' ? 'number' : yKind) } },
       series: ys.map((i) => ({
         name: q.columns[i],
         type: kind,
@@ -510,7 +713,7 @@ export function QueryChartView({ q }: { q: QueryRecord }): React.JSX.Element {
   }, [q, kind, ys.join(',')]) // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="view chart-view">
-      <ResultHead q={q} />
+      <ResultHead q={q} question={question} />
       {ys.length === 0 ? (
         <p className="muted">No number column to chart. The chart uses the first column as labels and the number columns as values.</p>
       ) : (

@@ -1,0 +1,277 @@
+{
+  "about": "10 NEW Olist questions for 4D (question -> plan -> SQL -> traced summary). None of the 4C questions is reused. Written, with TraceTale-independent SQL and grading rules, before any real Gemini call for 4D. Expected values are filled once from 'sql' by `python -m evals.ask_score_4d --expected` and committed before the run; they are never changed after it.",
+  "grading": {
+    "result": {
+      "one_total": "right: TraceTale runs a plan (approving any left-out rows, as the user would), the result has exactly ONE row, and it holds the expected value within the tolerance. wrong: more than one row, a different value, a failure, a question back, or 'cannot answer'.",
+      "clear": "right: the result holds the expected values within the tolerance (for 'series': every expected period with its value; for 'top': every expected label with its value in the top rows). wrong: otherwise.",
+      "unclear_word": "right: TraceTale asks first (code or AI), and after the answer below its result holds the expected value. wrong: it answers without asking, or the result after the answer is wrong.",
+      "cannot": "right: TraceTale says the data cannot answer. wrong: it runs SQL and gives a figure. unclear: it asks a question back instead."
+    },
+    "summary": {
+      "right": "an AI-written summary passed TraceTale's checks (first try or after the one rewrite), and on reading it every statement is true for the stored result and the plan.",
+      "wrong": "the summary shown contains a false or misleading statement.",
+      "fallback": "the AI summary was blocked twice (or Gemini failed), so the plain summary written by code is shown. Counted on its own: not right, not wrong.",
+      "none": "no result, so no summary (expected for clarify-only and cannot-answer questions)."
+    }
+  },
+  "questions": [
+    {
+      "id": "D1",
+      "type": "one_total",
+      "question": "How many sellers are based in the state of PR?",
+      "sql": "SELECT count(*) AS sellers FROM olist_sellers_dataset WHERE seller_state = 'PR'",
+      "check": {
+        "kind": "number",
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "sellers"
+        ],
+        "rows": [
+          [
+            349
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D2",
+      "type": "one_total",
+      "question": "What is the total freight value of all order items?",
+      "sql": "SELECT sum(freight_value) AS freight FROM olist_order_items_dataset",
+      "check": {
+        "kind": "number",
+        "tolerance": 1.0
+      },
+      "expected": {
+        "columns": [
+          "freight"
+        ],
+        "rows": [
+          [
+            2256599.4400002267
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D3",
+      "type": "one_total",
+      "question": "What is the average number of installments used in payments?",
+      "sql": "SELECT avg(payment_installments) AS installments FROM olist_order_payments_dataset",
+      "check": {
+        "kind": "number",
+        "tolerance": 0.0005
+      },
+      "expected": {
+        "columns": [
+          "installments"
+        ],
+        "rows": [
+          [
+            2.853608763452246
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D4",
+      "type": "one_total",
+      "question": "How many orders were canceled?",
+      "sql": "SELECT count(*) AS orders FROM olist_orders_dataset WHERE order_status = 'canceled'",
+      "check": {
+        "kind": "number",
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "orders"
+        ],
+        "rows": [
+          [
+            625
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D5",
+      "type": "one_total",
+      "question": "What share of payment records use the credit card payment type?",
+      "sql": "SELECT avg(CASE WHEN payment_type = 'credit_card' THEN 1.0 ELSE 0.0 END) AS credit_card_share FROM olist_order_payments_dataset",
+      "check": {
+        "kind": "share",
+        "tolerance": 0.0005
+      },
+      "expected": {
+        "columns": [
+          "credit_card_share"
+        ],
+        "rows": [
+          [
+            0.7392237645110987
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D6",
+      "type": "clear",
+      "question": "How many orders were placed in each month of 2018?",
+      "sql": "SELECT date_trunc('month', order_purchase_timestamp) AS month, count(*) AS orders FROM olist_orders_dataset WHERE year(order_purchase_timestamp) = 2018 GROUP BY 1 ORDER BY 1",
+      "check": {
+        "kind": "series",
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "month",
+          "orders"
+        ],
+        "rows": [
+          [
+            "2018-01-01 00:00:00",
+            7269
+          ],
+          [
+            "2018-02-01 00:00:00",
+            6728
+          ],
+          [
+            "2018-03-01 00:00:00",
+            7211
+          ],
+          [
+            "2018-04-01 00:00:00",
+            6939
+          ],
+          [
+            "2018-05-01 00:00:00",
+            6873
+          ],
+          [
+            "2018-06-01 00:00:00",
+            6167
+          ],
+          [
+            "2018-07-01 00:00:00",
+            6292
+          ],
+          [
+            "2018-08-01 00:00:00",
+            6512
+          ],
+          [
+            "2018-09-01 00:00:00",
+            16
+          ],
+          [
+            "2018-10-01 00:00:00",
+            4
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D7",
+      "type": "clear",
+      "question": "Which 3 customer states have the most orders?",
+      "sql": "SELECT c.customer_state AS state, count(*) AS orders FROM olist_orders_dataset o JOIN olist_customers_dataset c ON o.customer_id = c.customer_id GROUP BY 1 ORDER BY 2 DESC LIMIT 3",
+      "check": {
+        "kind": "top",
+        "labels": [
+          "state"
+        ],
+        "value": "orders",
+        "rows": 3,
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "state",
+          "orders"
+        ],
+        "rows": [
+          [
+            "SP",
+            41746
+          ],
+          [
+            "RJ",
+            12852
+          ],
+          [
+            "MG",
+            11635
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D8",
+      "type": "unclear_word",
+      "question": "What was the total revenue in 2018?",
+      "answer_option": "without freight",
+      "answer": "Revenue from item prices, without freight, for orders placed in 2018.",
+      "sql": "SELECT sum(i.price) AS revenue FROM olist_order_items_dataset i JOIN olist_orders_dataset o ON i.order_id = o.order_id WHERE year(o.order_purchase_timestamp) = 2018",
+      "check": {
+        "kind": "number",
+        "tolerance": 1.0
+      },
+      "expected": {
+        "columns": [
+          "revenue"
+        ],
+        "rows": [
+          [
+            7386050.800004308
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D9",
+      "type": "unclear_word",
+      "question": "Which seller state performs best?",
+      "answer_option": "items sold",
+      "answer": "By number of items sold.",
+      "sql": "SELECT s.seller_state AS state, count(*) AS items FROM olist_order_items_dataset i JOIN olist_sellers_dataset s ON i.seller_id = s.seller_id GROUP BY 1 ORDER BY 2 DESC LIMIT 1",
+      "check": {
+        "kind": "top",
+        "labels": [
+          "state"
+        ],
+        "value": "items",
+        "rows": 1,
+        "tolerance": 0
+      },
+      "expected": {
+        "columns": [
+          "state",
+          "items"
+        ],
+        "rows": [
+          [
+            "SP",
+            80342
+          ]
+        ],
+        "data": "Original data"
+      }
+    },
+    {
+      "id": "D10",
+      "type": "cannot",
+      "question": "How many times was each product viewed on the website?"
+    }
+  ]
+}
