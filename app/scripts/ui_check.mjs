@@ -31,10 +31,43 @@ const lines = ['id,zip,state,city,qty']
 const states = ['IL', 'IN', 'OH', 'MI', 'WI']
 for (let i = 1; i <= 100; i++) lines.push(`${i},0${12300 + (i % 20)},${states[(i % 20) % 5]},Springfield,${1 + (i % 5)}`)
 lines[4] = '4,012304,WI,Springfield,lots' // wrong type
+lines[6] = '6,012306,IN,springfield,2' // spelling variant: the proposed change must be shown before approval
 lines.push(lines[20]) // identical to row 20
 lines.push('5,012305,IN,Springfield,3') // same ID, different values
 writeFileSync(messy, lines.join('\n') + '\n')
 const sha = (f) => createHash('sha256').update(readFileSync(f)).digest('hex')
+
+// Layout at about 1580 px and at the smallest window the app allows (900 x 560): nothing may need
+// sideways scrolling, the approve bar must not cover the last finding, and side panels must stay on screen.
+async function layout(label) {
+  for (const [w, h] of [[1580, 900], [900, 560]]) {
+    await page.setViewportSize({ width: w, height: h }).catch(() => undefined)
+    await page.waitForTimeout(400)
+    const r = await page.evaluate(() => {
+      const v = document.querySelector('main .view')
+      const vr = v.getBoundingClientRect()
+      v.scrollTop = v.scrollHeight
+      const rows = v.querySelectorAll('tr.finding-detail, .join-card')
+      const last = rows.length ? rows[rows.length - 1].getBoundingClientRect() : null
+      const bar = document.querySelector('.approve-bar')?.getBoundingClientRect()
+      const results = document.querySelector('.panel.results').getBoundingClientRect()
+      return {
+        sideways: v.scrollWidth - v.clientWidth,
+        lastHidden: last ? last.bottom > vr.bottom + 1 || (bar ? last.bottom > bar.top + 1 : false) : false,
+        offScreen: Math.round(results.right - window.innerWidth),
+        centre: Math.round(vr.width)
+      }
+    })
+    const what = `${label} at ${w}px`
+    if (r.sideways > 1) fail(`${what}: needs ${r.sideways}px of sideways scrolling`)
+    else if (r.lastHidden) fail(`${what}: the last item is hidden`)
+    else if (r.offScreen > 1) fail(`${what}: the Results panel is ${r.offScreen}px off screen`)
+    else ok(`${what}: no sideways scrolling, last item visible, work area ${r.centre}px`)
+    if (shots) await page.screenshot({ path: path.join(shots, `L-${label}-${w}.png`) })
+  }
+  await page.setViewportSize({ width: 1440, height: 900 }).catch(() => undefined)
+  await page.waitForTimeout(200)
+}
 const messySha = sha(messy)
 
 let failed = false
@@ -134,16 +167,29 @@ if (headerGap.scrolled > 0 && headerGap.hits.every((h) => h === "th")) ok(`stick
 else fail(`rows show above the sticky header: ${JSON.stringify(headerGap)}`)
 if (shots) await page.screenshot({ path: path.join(shots, '2b-profile-scrolled.png') })
 await page.setViewportSize({ width: 1440, height: 900 }).catch(() => undefined)
+await layout('profile-orders')
+await page.locator('.file-item', { hasText: 'olist_order_reviews_dataset.csv' }).click()
+await page.locator('section[aria-label="Worth checking"]').waitFor({ timeout: 60_000 })
+await layout('profile-reviews') // long free-text example values must wrap
 
 // Cleaner on the small file.
 await page.locator('.file-item', { hasText: 'messy_shop.csv' }).click()
 await page.locator('section[aria-label="Likely errors"]').waitFor({ timeout: 60_000 })
 const box = (id) => page.locator(`tr[data-finding="${id}"] input[type=checkbox]`)
 const checked = async (id) => ((await box(id).count()) ? await box(id).isChecked() : null)
-const likelyOn = (await checked('wrong_type:qty')) === true && (await checked('duplicate_rows:')) === true
+const likelyOn = (await checked('inconsistent_spelling:city')) === true && (await checked('duplicate_rows:')) === true
 const worthOff = (await checked('dependency:state')) !== true && (await page.locator('tr[data-finding="duplicate_key:id"] input').count()) === 0
 if (likelyOn) ok('"Likely error" fixes start ticked')
 else fail('"Likely error" fixes are not ticked by default')
+if ((await checked('wrong_type:qty')) === false) ok('"Wrong type" starts unticked (its fix removes the value)')
+else fail('"Wrong type" should start unticked')
+const removes = await page.locator('tr[data-detail="wrong_type:qty"] .fix-text').innerText()
+if (removes.includes('This removes the value.')) ok(`wrong type says: "${removes}"`)
+else fail(`wrong type fix text: "${removes}"`)
+const proposed = (await page.locator('tr[data-detail="inconsistent_spelling:city"] .proposed').innerText()).replace(/\s+/g, ' ')
+if (proposed.includes('springfield → Springfield')) ok(`proposed change shown before approval: ${proposed}`)
+else fail(`proposed change not shown: "${proposed}"`)
+await box('wrong_type:qty').check()
 if (worthOff) ok('"Worth checking" boxes start unticked; repeated IDs have no automatic fix')
 else fail('a "Worth checking" finding starts ticked')
 const before = await page.locator('.preview tbody tr').nth(3).innerText()
@@ -154,13 +200,18 @@ ok(`before/after: ${review}`)
 if (!/Rows 102 101/.test(review)) fail('before/after rows are not 102 -> 101')
 if ((await page.locator('.preview tbody tr').nth(3).innerText()) !== before) fail('the table changed before Save')
 if (shots) await page.screenshot({ path: path.join(shots, '4-cleaner-review.png') })
+await layout('cleaner-review')
 
 const out = path.join(work, 'messy_shop_cleaned.csv')
 await app.evaluate(({ dialog }, file) => {
   dialog.showSaveDialog = async () => ({ canceled: false, filePath: file })
 }, out)
 await page.getByRole('button', { name: 'Save cleaned copy…' }).click()
-await page.getByText('Using the cleaned table.').waitFor({ timeout: 60_000 })
+await page.getByText('Cleaned: using the cleaned table.').waitFor({ timeout: 60_000 })
+await page.locator('.file-item', { hasText: 'messy_shop.csv' }).locator('.cleaned-badge').waitFor({ timeout: 10_000 })
+ok('file list says "Cleaned"')
+await page.locator('.panel.results .cleaned-badge').waitFor({ timeout: 30_000 })
+ok(`Results panel says: "${(await page.locator('.panel.results .preview-wrap p').first().innerText()).trim()}"`)
 const savedRows = readFileSync(out, 'utf8').trim().split('\n')
 if (existsSync(out) && savedRows.length === 102 && savedRows[0] === 'id,zip,state,city,qty') ok('cleaned copy saved as a new file, without the hidden row number')
 else fail(`saved file looks wrong: ${savedRows.length} lines, header ${savedRows[0]}`)
@@ -169,19 +220,21 @@ else fail('cleaning script missing')
 if (sha(messy) === messySha) ok('original file unchanged (same SHA-256)')
 else fail('ORIGINAL FILE CHANGED')
 if (shots) await page.screenshot({ path: path.join(shots, '5-cleaner-saved.png') })
+await layout('cleaner-saved')
 await page.getByRole('button', { name: 'Undo cleaning' }).click()
 await page.locator('.file-item', { hasText: 'messy_shop.csv' }).getByText('102 rows').waitFor({ timeout: 60_000 })
 ok('undo brings back all 102 rows')
 
 await page.getByRole('tab', { name: 'Joins' }).click()
-await page.locator('.view table tbody tr').first().waitFor({ timeout: 60_000 })
-const joinRows = await page.locator('.view table tbody tr').count()
+await page.locator('.join-card').first().waitFor({ timeout: 60_000 })
+const joinRows = await page.locator('.join-card').count()
 const zipNote = await page.getByText('would match if leading zeros were ignored').first().isVisible()
 const warnings = await page.locator('.join-warning').count()
 ok(`${joinRows} join suggestions; leading-zero note shown: ${zipNote}; many-to-many warnings: ${warnings}`)
 if (!zipNote) fail('zip join note missing')
 if (!warnings) fail('no many-to-many warning shown (Olist zip codes repeat on both sides)')
 if (shots) await page.screenshot({ path: path.join(shots, '3-joins.png') })
+await layout('joins')
 
 const closed = app.waitForEvent('close')
 await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible())?.close())

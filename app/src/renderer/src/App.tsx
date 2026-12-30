@@ -36,9 +36,19 @@ const STATUS_LABELS: Record<EngineStatus['state'], string> = {
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
-/** "Likely error" fixes start ticked; "Worth checking" always starts unticked. */
+/** The engine decides: "Likely error" fixes start ticked, except fixes that remove a value; "Worth checking" never. */
 const defaultTicks = (p: TableProfile): Record<string, boolean> =>
-  Object.fromEntries(p.issues.filter((i) => i.fix).map((i) => [i.id, i.group === 'likely_error']))
+  Object.fromEntries(p.issues.filter((i) => i.fix).map((i) => [i.id, i.default_on]))
+
+const CENTER_MIN = 360
+const SPLITTERS = 12
+
+/** Side panels shrink first when the window is narrow, so the work area keeps at least CENTER_MIN pixels. */
+function fitPanels(width: number, left: number, right: number): [number, number] {
+  const l = Math.min(left, Math.max(200, width - CENTER_MIN - SPLITTERS - 300))
+  const r = Math.min(right, Math.max(300, width - CENTER_MIN - SPLITTERS - l))
+  return [l, r]
+}
 
 export default function App(): React.JSX.Element {
   const [status, setStatus] = useState<EngineStatus>({ state: 'starting', message: 'Starting engine…' })
@@ -63,11 +73,19 @@ export default function App(): React.JSX.Element {
   const [aiResult, setAiResult] = useState<TestResult | null>(null)
   const [leftW, setLeftW] = useState(260)
   const [rightW, setRightW] = useState(420)
+  const [winW, setWinW] = useState(window.innerWidth)
+  const [fitLeft, fitRight] = fitPanels(winW, leftW, rightW)
 
   const connected = status.state === 'connected'
   const track = useCallback((j: Job) => setJobs((all) => ({ ...all, [j.id]: j })), [])
   const names = useMemo(() => new Map(tables.map((t) => [t.id, t.display_name])), [tables])
   const current = tables.find((t) => t.id === selected)
+
+  useEffect(() => {
+    const onResize = (): void => setWinW(window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
 
   useEffect(() => {
     const off = window.tracetale.onEngineStatus(setStatus)
@@ -257,7 +275,7 @@ export default function App(): React.JSX.Element {
   return (
     <div
       className="app"
-      style={{ gridTemplateColumns: `${leftW}px 6px minmax(360px, 1fr) 6px ${rightW}px` }}
+      style={{ gridTemplateColumns: `${fitLeft}px 6px minmax(${CENTER_MIN}px, 1fr) 6px ${fitRight}px` }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}
     >
@@ -317,7 +335,7 @@ export default function App(): React.JSX.Element {
         onDrop={(files) => void window.tracetale.addDroppedFiles(files).then(afterAdd)}
         busy={!connected}
       />
-      <Splitter label="Resize files panel" onResize={(dx) => setLeftW((w) => clamp(w + dx, 200, 420))} />
+      <Splitter label="Resize files panel" onResize={(dx) => setLeftW(clamp(fitLeft + dx, 200, 420))} />
 
       <main className="panel work" aria-label="Work area">
         <div className="tabs" role="tablist">
@@ -359,14 +377,14 @@ export default function App(): React.JSX.Element {
           <JoinsView joins={joins} names={names} job={joinJob} tableCount={tables.length} onRun={() => void runJoins()} />
         )}
       </main>
-      <Splitter label="Resize results panel" onResize={(dx) => setRightW((w) => clamp(w - dx, 300, 720))} />
+      <Splitter label="Resize results panel" onResize={(dx) => setRightW(clamp(fitRight - dx, 300, 720))} />
 
       <aside className="panel results" aria-label="Results">
         <div className="panel-head">
           <h2>Results</h2>
         </div>
         <JobList jobs={running} onStop={stop} />
-        <PreviewTable preview={selected ? previews[selected] : undefined} />
+        <PreviewTable preview={selected ? previews[selected] : undefined} cleaned={(current?.cleaned ?? 0) > 0} />
       </aside>
     </div>
   )

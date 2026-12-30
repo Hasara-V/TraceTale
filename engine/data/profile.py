@@ -22,7 +22,7 @@ import duckdb
 
 from engine.data.sources import ROW_ID
 from engine.data.sources import quote_ident as q
-from engine.data.text import share_text
+from engine.data.text import plural, share_text, verb
 
 MISSING_TOKENS = ("na", "n/a", "null", "none", "nan", "-", "?", "missing")
 TYPE_SHARE = 0.95  # share of values that must parse for a type to be inferred
@@ -57,12 +57,18 @@ GROUPS = {
 # automatic fix: TraceTale does not invent values.
 FIXES = {
     "duplicate_rows": "Delete the later copies. The first copy stays.",
-    "wrong_type": "Make these cells empty.",
+    "wrong_type": "Make these cells empty. This removes the value.",
     "inconsistent_spelling": "Use the most common way of writing the value.",
     "placeholder_missing": "Make these cells truly empty.",
     "near_match": "Change to the common value it looks like.",
     "dependency": "Use the usual value for the same {related}.",
 }
+
+
+# Fixes that throw a real value away start unticked even when the finding is a likely error.
+# (A placeholder such as "N/A" is not a real value, so its fix stays ticked.)
+REMOVES_VALUE = {"wrong_type"}
+FIX_EXAMPLES = 5
 
 
 def group_of(kind: str) -> str:
@@ -88,6 +94,9 @@ class Issue:
     group: str = ""
     fix: str | None = None  # what "Let the Cleaner fix this" would do; None = no automatic fix
     fix_rows: int = 0  # rows the fix would change or delete
+    default_on: bool = False  # whether "Let the Cleaner fix this" starts ticked
+    fix_examples: list[dict] = field(default_factory=list)  # proposed changes: {before, after, rows}
+    fix_pairs: int = 0  # distinct (before, after) pairs in the proposed fix
 
     def __post_init__(self) -> None:
         self.id = finding_id(self.kind, self.column)
@@ -247,10 +256,10 @@ class Profiler:
     def check_missing(self, cp: ColumnProfile) -> None:
         col = cp.name
         n_null = self._flag("missing", col, f"{q(col)} IS NULL OR trim({_text(col)}) = ''")
-        self._issue("missing", col, n_null, f"{n_null:,} empty cells", examples=[])
+        self._issue("missing", col, n_null, plural(n_null, "empty cell"), examples=[])
         tokens = ", ".join(f"'{t}'" for t in MISSING_TOKENS)
         n_tok = self._flag("placeholder_missing", col, f"lower(trim({_text(col)})) IN ({tokens})")
-        self._issue("placeholder_missing", col, n_tok, f"{n_tok:,} cells hold a placeholder such as 'NA' or '-'")
+        self._issue("placeholder_missing", col, n_tok, f"{plural(n_tok, 'cell')} {verb(n_tok, 'holds', 'hold')} a placeholder such as 'NA' or '-'")
         self._fix_flagged("placeholder_missing", col)
 
     def check_wrong_type(self, cp: ColumnProfile) -> None:
@@ -267,7 +276,7 @@ class Profiler:
         else:
             return
         n = self._flag("wrong_type", col, cond)
-        self._issue("wrong_type", col, n, f"{n:,} values are not {label}, unlike the rest of the column")
+        self._issue("wrong_type", col, n, f"{plural(n, 'value')} {verb(n, 'is', 'are')} not {label}, unlike the rest of the column")
         self._fix_flagged("wrong_type", col)
 
     def check_numeric(self, cp: ColumnProfile) -> None:
@@ -290,14 +299,14 @@ class Profiler:
             lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
             k = self._flag("outlier", col, f"{x} < {lo!r} OR {x} > {hi!r}")
             cp.stats["outliers_iqr"] = k
-            self._issue("outlier", col, k, f"{k:,} values fall outside {lo:,.4g} to {hi:,.4g} (1.5 × IQR rule)")
+            self._issue("outlier", col, k, f"{plural(k, 'value')} {verb(k, 'falls', 'fall')} outside {lo:,.4g} to {hi:,.4g} (1.5 × IQR rule)")
         if mad > 0:
             cp.stats["outliers_mad"] = self._one(
                 f"SELECT count(*) FROM {self.t} WHERE abs({x} - ?) / (1.4826 * ?) > 3.5", [med, mad]
             )[0]
         if 0 < n_neg <= 0.02 * n:
             k = self._flag("negative", col, f"{x} < 0")
-            self._issue("negative", col, k, f"{k:,} negative values in a column that is otherwise positive")
+            self._issue("negative", col, k, f"{plural(k, 'negative value')} in a column that is otherwise positive")
 
     def check_spelling(self, cp: ColumnProfile) -> None:
         if cp.inferred_type not in ("text", "code", "boolean") or cp.distinct > 50_000 or cp.distinct < 2:
@@ -318,7 +327,7 @@ class Profiler:
             "inconsistent_spelling", col,
             f"{norm} IN (SELECT k FROM __canon) AND {v} NOT IN (SELECT canon FROM __canon)",
         )
-        self._issue("inconsistent_spelling", col, n, f"{n:,} values differ from a more common form only by capitals or spaces")
+        self._issue("inconsistent_spelling", col, n, f"{plural(n, 'value')} {verb(n, 'differs', 'differ')} from a more common form only by capitals or spaces")
         self._fix_values(
             "inconsistent_spelling", col,
             f"""SELECT x.rid, c.canon AS new_value
@@ -341,7 +350,7 @@ class Profiler:
                 GROUP BY b.k"""
         )
         n = self._flag("near_match", col, f"{norm} IN (SELECT rare FROM __near)")
-        self._issue("near_match", col, n, f"{n:,} rare values look like misspellings of a common value")
+        self._issue("near_match", col, n, f"{plural(n, 'rare value')} {verb(n, 'looks like a misspelling', 'look like misspellings')} of a common value")
         # The fix uses the way the common value is most often written.
         self._fix_values(
             "near_match", col,
@@ -371,7 +380,7 @@ class Profiler:
         if c / total >= needed and c < total and len(top) <= 40:
             n = self._flag("pattern", col, f"NOT {miss} AND {shape} <> ?", [top])
             self._issue("pattern", col, n,
-                        f"{n:,} values do not match the usual format '{top}' ({share_text(c, total)} of values)")
+                        f"{plural(n, 'value')} {verb(n, 'does', 'do')} not match the usual format '{top}' ({share_text(c, total)} of values)")
             cp.stats["usual_format"] = top
 
     # ------------------------------------------------------------ table level
@@ -385,7 +394,7 @@ class Profiler:
                 WHERE n > 1"""
         )
         n = self._flag("duplicate_rows", None, f"{R} IN (SELECT rid FROM __dup)")
-        self._issue("duplicate_rows", None, n, f"{n:,} rows are identical in every column to an earlier row", examples=[])
+        self._issue("duplicate_rows", None, n, f"{plural(n, 'row')} {verb(n, 'is', 'are')} identical in every column to an earlier row", examples=[])
         self._fix_flagged("duplicate_rows", None, delete=True)
         for cp in cols:
             idlike = cp.name.lower() == "id" or cp.name.lower().endswith(("_id", " id")) or (
@@ -405,7 +414,7 @@ class Profiler:
             )
             k = self._flag("duplicate_key", col, f"{R} IN (SELECT rid FROM __dupk)")
             self._issue("duplicate_key", col, k,
-                        f"{k:,} rows repeat an ID used by an earlier row, with other values different")
+                        f"{plural(k, 'row')} {verb(k, 'repeats', 'repeat')} an ID used by an earlier row, with other values different")
 
     def check_dependencies(self, cols: list[ColumnProfile]) -> None:
         """A column that (almost always) decides another, such as zip code -> city."""
@@ -455,7 +464,7 @@ class Profiler:
                 "SELECT count(*) FROM __flags WHERE tbl=? AND kind='dependency' AND col=?", [self.table, col]
             )[0]
             self._issue("dependency", col, n,
-                        f"{n:,} rows have a {col} that differs from the usual one for the same {', '.join(by)}",
+                        f"{plural(n, 'row')} {verb(n, 'has', 'have')} a {col} that differs from the usual one for the same {', '.join(by)}",
                         related=", ".join(by))
 
     def check_date_order(self, cols: list[ColumnProfile]) -> None:
@@ -472,7 +481,7 @@ class Profiler:
                 if ok + bad >= 20 and bad > 0 and ok / (ok + bad) >= 0.95:
                     n = self._flag("date_order", b.name, f"{A} > {B}")
                     self._issue("date_order", b.name, n,
-                                f"{n:,} rows have {b.name} before {a.name}, unlike {share_text(ok, ok + bad)} of rows",
+                                f"{plural(n, 'row')} {verb(n, 'has', 'have')} {b.name} before {a.name}, unlike {share_text(ok, ok + bad)} of rows",
                                 related=a.name)
 
     def describe_fixes(self) -> None:
@@ -485,6 +494,21 @@ class Profiler:
             i.fix_rows = counts.get((i.kind, i.column), 0)
             if i.kind in FIXES and i.fix_rows:
                 i.fix = FIXES[i.kind].format(related=i.related_column or "row")
+                i.default_on = i.group == LIKELY_ERROR and i.kind not in REMOVES_VALUE
+                if i.column is not None:
+                    self._fix_examples(i)
+
+    def _fix_examples(self, i: Issue) -> None:
+        """The most common proposed changes, so the user sees "old -> new" before approving."""
+        pairs = self.con.execute(
+            f"""SELECT CAST(t.{q(i.column)} AS VARCHAR) AS before, f.new_value AS after, count(*) AS n
+                FROM __fixes f JOIN {self.t} t ON t.{R} = f.rid
+                WHERE f.tbl = ? AND f.kind = ? AND f.col = ? AND NOT f.is_delete
+                GROUP BY 1, 2 ORDER BY n DESC, before""",
+            [self.table, i.kind, i.column],
+        ).fetchall()
+        i.fix_pairs = len(pairs)
+        i.fix_examples = [{"before": b, "after": a, "rows": n} for b, a, n in pairs[:FIX_EXAMPLES]]
 
     def run(self) -> TableProfile:
         described = [d for d in self.con.execute(f"DESCRIBE {self.t}").fetchall() if d[0] != ROW_ID]

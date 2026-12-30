@@ -18,7 +18,7 @@ import duckdb
 
 from engine.data.sources import ROW_ID
 from engine.data.sources import quote_ident as q
-from engine.data.text import share_text
+from engine.data.text import plural, share_text
 
 SAMPLE_DISTINCT = 50_000
 MIN_OVERLAP = 0.5
@@ -157,7 +157,8 @@ def suggest_joins(con: duckdb.DuckDBPyConnection, tables: dict[str, str]) -> lis
                     if rel == "many-to-many":
                         s.biggest_key, s.biggest_key_rows = key, key_rows
                         s.warning = (f"Many-to-many: values repeat on both sides, so joined rows repeat. "
-                                     f"Joining gives {joined:,} rows from {left_rows:,} and {right_rows:,} rows. "
+                                     f"Joining gives {plural(joined, 'row')} from {left_rows:,} and "
+                                     f"{plural(right_rows, 'row')}. "
                                      "Totals and counts can come out too high. Combine rows per key first.")
                     out.append(s)
     out.sort(key=lambda s: -s.overlap)

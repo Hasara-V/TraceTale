@@ -193,7 +193,7 @@ class Workspace:
         sources = {Path(t.source_path).resolve() for t in self.tables.values()}
         if out.resolve() in sources:
             raise WorkspaceError("TraceTale never overwrites an original file. Choose a new file name.")
-        script_path = out.with_name(out.stem + ".cleaning.py")
+        script_path = _free_script_path(out)
         with self.lock:
             cur = self.cursor()
             tmp = out.with_name(f".{out.name}.{uuid.uuid4().hex[:8]}.part")
@@ -223,7 +223,8 @@ class Workspace:
             info.rows = cand.result.rows_after
             info.cleaned += 1
             info.saved_path = str(out)
-            return {"ok": True, "path": str(out), "script_path": str(script_path), "table": info.to_dict()}
+            return {"ok": True, "path": str(out), "script_path": str(script_path),
+                    "script_renamed": script_path.name != out.stem + ".cleaning.py", "table": info.to_dict()}
 
     def undo_clean(self, table_id: str) -> dict:
         """Go back to the version before the last saved cleaning. Saved files are left where they are."""
@@ -272,6 +273,14 @@ class Workspace:
         with pa.ipc.new_stream(sink, table.schema) as writer:
             writer.write_table(table)
         return sink.getvalue().to_pybytes()
+
+
+def _free_script_path(out: Path) -> Path:
+    """<name>.cleaning.py, or <name>.cleaning-2.py and so on: an existing script is never replaced."""
+    path, n = out.with_name(out.stem + ".cleaning.py"), 2
+    while path.exists():
+        path, n = out.with_name(f"{out.stem}.cleaning-{n}.py"), n + 1
+    return path
 
 
 def _remove_stale_sessions(folder: Path) -> None:

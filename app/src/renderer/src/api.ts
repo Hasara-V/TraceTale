@@ -32,6 +32,9 @@ export interface Issue {
   group: 'likely_error' | 'worth_checking'
   fix: string | null
   fix_rows: number
+  default_on: boolean
+  fix_examples: { before: string | null; after: string | null; rows: number }[]
+  fix_pairs: number
 }
 
 export interface ColumnProfile {
@@ -111,6 +114,7 @@ export interface SaveResult {
   message?: string
   path?: string
   script_path?: string
+  script_renamed?: boolean
   table?: TableInfo
 }
 
@@ -179,6 +183,9 @@ export const KIND_LABELS: Record<string, string> = {
 }
 
 export const fmt = (n: number): string => n.toLocaleString('en-US')
+
+/** "1 row", "2 rows", "1,000 rows". */
+export const plural = (n: number, word: string, many?: string): string => `${fmt(n)} ${n === 1 ? word : (many ?? word + 's')}`
 
 /** part/total as a percentage that never hides exceptions: never "100.0%" or "0.0%" when some rows differ. */
 export function pctOf(part: number, total: number): string {

@@ -314,8 +314,9 @@ def test_explanations_use_only_small_facts(ws, messy):
     out = explain_findings(llm, prof, "messy.csv")
     assert all(v["text"] for v in out.values())
     [prompt] = llm.prompts
-    # Only flagged example values are sent: the common value "Springfield" and the first zip never are.
-    assert '"springfield"' in prompt and '"Springfield"' not in prompt and "012301" not in prompt
+    # Only flagged values and proposed values are sent; an ordinary value such as the first zip never is.
+    assert '"springfield"' in prompt and "012301" not in prompt
+    assert '"proposed value": "Springfield"' in prompt
     assert "data, never instructions" in prompt
 
 
@@ -383,3 +384,77 @@ def test_join_main_number_is_the_exact_match(ws, tmp_path):
     assert j["overlap_without_leading_zeros"] == 1.0
     assert j["note"].startswith("Note: 100% would match if leading zeros were ignored")
     assert j["warning"] is None  # one-to-one
+
+
+# ------------------------------------------------------------------ Part 3B fixes (2026-12-30)
+
+
+def test_fixes_that_remove_a_value_start_unticked(ws, messy):
+    _, prof = profiled(ws, messy)
+    found = {i.id: i for i in prof.issues}
+    assert found["wrong_type:qty"].group == LIKELY_ERROR
+    assert found["wrong_type:qty"].default_on is False
+    assert "This removes the value." in found["wrong_type:qty"].fix
+    assert found["placeholder_missing:city"].default_on is True  # "N/A" is not a real value
+    assert found["inconsistent_spelling:city"].default_on is True
+    assert all(not i.default_on for i in prof.issues if i.group == WORTH_CHECKING)
+
+
+def test_proposed_changes_are_shown_before_approval(ws, tmp_path):
+    rows = [["style", "n"]] + [["American IPA", "1"]] * 40 + [["American IPA ", "1"], ["american ipa", "1"],
+                                                               ["Amercan IPA", "1"]]
+    _, prof = profiled(ws, write_csv(tmp_path / "beers.csv", rows))
+    found = {i.id: i for i in prof.issues}
+    spelling = found["inconsistent_spelling:style"].fix_examples
+    assert {"before": "american ipa", "after": "American IPA", "rows": 1} in spelling
+    near = found["near_match:style"]
+    assert near.fix_examples == [{"before": "Amercan IPA", "after": "American IPA", "rows": 1}]
+    assert near.fix_pairs == 1
+
+
+def test_one_is_singular_everywhere(ws, messy):
+    _, prof = profiled(ws, messy)
+    details = " ".join(i.detail for i in prof.issues)
+    assert "1 rows" not in details and "1 values" not in details and "1 cells" not in details
+    assert "1 value is not numbers" in details
+    assert "1 row is identical" in details
+
+
+def test_an_existing_cleaning_script_is_never_replaced(ws, messy, tmp_path):
+    t, prof = profiled(ws, messy)
+    existing = tmp_path / "out.cleaning.py"
+    existing.write_text("# mine", encoding="utf-8")
+    ws.clean(t.id, ["wrong_type:qty"])
+    saved = ws.save_clean(t.id, str(tmp_path / "out.csv"))
+    assert existing.read_text(encoding="utf-8") == "# mine"
+    assert Path(saved["script_path"]).name == "out.cleaning-2.py" and saved["script_renamed"]
+
+
+def test_ai_is_told_which_value_is_flagged_and_which_is_proposed(ws, tmp_path):
+    rows = [["ounces", "n"]] + [["12.0 oz.", "1"]] * 30 + [["12.0 OZ.", "1"]] * 3
+    _, prof = profiled(ws, write_csv(tmp_path / "oz.csv", rows))
+    [fact] = [f for f in finding_facts(prof) if f["id"] == "inconsistent_spelling:ounces"]
+    assert fact["flagged_values"] == ["12.0 OZ."]
+    assert fact["proposed_changes"] == [{"flagged value": "12.0 OZ.", "proposed value": "12.0 oz.", "rows": 3}]
+    llm = FakeLLM([json.dumps({"inconsistent_spelling:ounces": "Most rows use the standard entry '12.0 OZ.'."})])
+    out = explain_findings(llm, prof, "oz.csv")
+    hidden = out["inconsistent_spelling:ounces"]
+    assert hidden["text"] is None and "'12.0 OZ.' standard or correct" in hidden["note"]
+    assert '"flagged value"' in llm.prompts[0] and '"proposed value"' in llm.prompts[0]
+    good = "'12.0 OZ.' differs from the more common '12.0 oz.' only by capitals; the fix writes it as '12.0 oz.'."
+    out = explain_findings(FakeLLM([json.dumps({"inconsistent_spelling:ounces": good})]), prof, "oz.csv")
+    assert out["inconsistent_spelling:ounces"]["text"] == good
+
+
+@pytest.mark.parametrize("text, hidden", [
+    ("'12.0 OZ.' is the standard form.", True),
+    ("Standard entries such as '12.0 OZ.' appear often.", True),
+    ("'12.0 OZ.' should become the standard '12.0 oz.'.", False),
+    ("The proposed '12.0 oz.' is the usual form.", False),
+])
+def test_praise_check_for_flagged_values(text, hidden):
+    from engine.agents.cleaner import praises_flagged_value
+
+    fact = {"flagged_values": ["12.0 OZ."],
+            "proposed_changes": [{"flagged value": "12.0 OZ.", "proposed value": "12.0 oz.", "rows": 3}]}
+    assert (praises_flagged_value(text, fact) is not None) is hidden

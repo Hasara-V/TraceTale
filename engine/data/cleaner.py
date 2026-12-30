@@ -21,7 +21,7 @@ import pyarrow as pa
 from engine.data.profile import GROUPS, WORTH_CHECKING, TableProfile
 from engine.data.sources import ROW_ID
 from engine.data.sources import quote_ident as q
-from engine.data.text import share_text
+from engine.data.text import plural, share_text, verb
 
 R = q(ROW_ID)
 # When two ticked findings want to change the same cell, the first in this list wins.
@@ -186,7 +186,7 @@ def verify(con: duckdb.DuckDBPyConnection, table: str, cand: str) -> None:
         f"""SELECT count(*) FROM {q(table)} WHERE {R} NOT IN (SELECT {R} FROM {q(cand)})
             AND {R} NOT IN (SELECT rid FROM {w.deletes})""").fetchone()[0]
     if bad_deletes:
-        raise CleanerError(f"{bad_deletes:,} rows would be deleted without approval. Nothing was changed.")
+        raise CleanerError(f"{plural(bad_deletes, 'row')} would be deleted without approval. Nothing was changed.")
     con.execute(f"CREATE OR REPLACE TABLE {w.diff} (rid BIGINT, col VARCHAR, before VARCHAR, after VARCHAR)")
     for name, _ in before:
         c = q(name)
@@ -200,8 +200,8 @@ def verify(con: duckdb.DuckDBPyConnection, table: str, cand: str) -> None:
             LEFT JOIN {w.protected} x ON x.rid = d.rid AND x.col = d.col""").fetchone()
     if unapproved or protected:
         raise CleanerError(
-            f"{unapproved + protected:,} cells would change without approval "
-            f"({protected:,} of them are protected 'Worth checking' cells). Nothing was changed.")
+            f"{plural(unapproved + protected, 'cell')} would change without approval "
+            f"({protected:,} of them protected 'Worth checking' {verb(protected, 'cell', 'cells')}). Nothing was changed.")
 
 
 def _summary(con, table: str, cand: str, chosen: list[str], picked, columns, w: Work) -> CleanResult:
@@ -243,12 +243,13 @@ def _summary(con, table: str, cand: str, chosen: list[str], picked, columns, w: 
     ]
     warnings = []
     if rows_before and deleted / rows_before >= ROW_DROP_WARNING:
-        warnings.append(f"This deletes {deleted:,} of {rows_before:,} rows ({share_text(deleted, rows_before)}). "
+        warnings.append(f"This deletes {deleted:,} of {plural(rows_before, 'row')} ({share_text(deleted, rows_before)}). "
                         "Check that this is what you want.")
     for fr in findings:
         if fr.protected:
-            warnings.append(f"{fr.protected:,} cells for '{fr.id}' were left alone because a 'Worth checking' "
-                            "finding you did not tick covers them.")
+            warnings.append(f"{plural(fr.protected, 'cell')} for '{fr.id}' {verb(fr.protected, 'was', 'were')} left alone "
+                            f"because a 'Worth checking' finding you did not tick covers "
+                            f"{verb(fr.protected, 'it', 'them')}.")
     by_col = dict(con.execute(f"SELECT col, count(*) FROM {w.diff} GROUP BY col ORDER BY col").fetchall())
     return CleanResult(
         table=table, candidate=cand, chosen=chosen,

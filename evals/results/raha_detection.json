@@ -1,7 +1,7 @@
 {
-  "commit_before_run": "a94cfe9",
+  "commit_before_run": "5f8126b",
   "date": "2026-12-30",
-  "method": "cell-level error detection; exact text; dirty vs clean",
+  "method": "cell-level detection and repair; exact text; dirty vs clean",
   "results": [
     {
       "dataset": "hospital",
@@ -9,22 +9,26 @@
       "columns": 20,
       "cells": 20000,
       "error_cells": 509,
-      "profile_seconds": 2.2,
+      "profile_seconds": 2.69,
       "score_1_likely_error": {
         "flagged": 92,
         "correct": 92,
         "errors": 509,
         "precision": 1.0,
-        "recall": 0.1807,
-        "f1": 0.3062
+        "recall": 0.1807465618860511,
+        "f1": 0.30615640599001664,
+        "precision_text": "100%",
+        "recall_text": "18.1%"
       },
       "score_2_all_findings": {
         "flagged": 246,
         "correct": 246,
         "errors": 509,
         "precision": 1.0,
-        "recall": 0.4833,
-        "f1": 0.6517
+        "recall": 0.48330058939096265,
+        "f1": 0.6516556291390729,
+        "precision_text": "100%",
+        "recall_text": "48.3%"
       },
       "by_kind": {
         "wrong_type": {
@@ -32,24 +36,67 @@
           "correct": 92,
           "errors": 509,
           "precision": 1.0,
-          "recall": 0.1807,
-          "f1": 0.3062
+          "recall": 0.1807465618860511,
+          "f1": 0.30615640599001664,
+          "precision_text": "100%",
+          "recall_text": "18.1%"
         },
         "near_match": {
           "flagged": 154,
           "correct": 154,
           "errors": 509,
           "precision": 1.0,
-          "recall": 0.3026,
-          "f1": 0.4646
+          "recall": 0.3025540275049116,
+          "f1": 0.4645550527903469,
+          "precision_text": "100%",
+          "recall_text": "30.3%"
         },
         "pattern": {
           "flagged": 92,
           "correct": 92,
           "errors": 509,
           "precision": 1.0,
-          "recall": 0.1807,
-          "f1": 0.3062
+          "recall": 0.1807465618860511,
+          "f1": 0.30615640599001664,
+          "precision_text": "100%",
+          "recall_text": "18.1%"
+        }
+      },
+      "repair": {
+        "dataset": "hospital",
+        "error_cells": 509,
+        "likely_error_fixes": {
+          "ticked": [
+            "wrong_type:provider_number",
+            "wrong_type:zip",
+            "wrong_type:phone"
+          ],
+          "cells_changed": 0,
+          "repaired": 0,
+          "wrong": 0,
+          "damaged": 0,
+          "rows_deleted": 0,
+          "repaired_text": "0%"
+        },
+        "all_available_fixes": {
+          "ticked": [
+            "wrong_type:provider_number",
+            "near_match:name",
+            "near_match:city",
+            "wrong_type:zip",
+            "near_match:county",
+            "wrong_type:phone",
+            "near_match:type",
+            "near_match:owner",
+            "near_match:condition",
+            "near_match:measure_name"
+          ],
+          "cells_changed": 154,
+          "repaired": 154,
+          "wrong": 0,
+          "damaged": 0,
+          "rows_deleted": 0,
+          "repaired_text": "30.3%"
         }
       }
     },
@@ -64,42 +111,52 @@
         "flagged": 1160,
         "correct": 1158,
         "errors": 4362,
-        "precision": 0.9983,
-        "recall": 0.2655,
-        "f1": 0.4194
+        "precision": 0.9982758620689656,
+        "recall": 0.265474552957359,
+        "f1": 0.4194132560666425,
+        "precision_text": "99.8%",
+        "recall_text": "26.5%"
       },
       "score_2_all_findings": {
         "flagged": 3310,
         "correct": 1305,
         "errors": 4362,
-        "precision": 0.3943,
-        "recall": 0.2992,
-        "f1": 0.3402
+        "precision": 0.3942598187311178,
+        "recall": 0.29917469050894085,
+        "f1": 0.3401981230448384,
+        "precision_text": "39.4%",
+        "recall_text": "29.9%"
       },
       "by_kind": {
         "inconsistent_spelling": {
           "flagged": 155,
           "correct": 153,
           "errors": 4362,
-          "precision": 0.9871,
-          "recall": 0.0351,
-          "f1": 0.0677
+          "precision": 0.9870967741935484,
+          "recall": 0.035075653370013754,
+          "f1": 0.06774407792782819,
+          "precision_text": "98.7%",
+          "recall_text": "3.5%"
         },
         "placeholder_missing": {
           "flagged": 1005,
           "correct": 1005,
           "errors": 4362,
           "precision": 1.0,
-          "recall": 0.2304,
-          "f1": 0.3745
+          "recall": 0.23039889958734525,
+          "f1": 0.37451089994410286,
+          "precision_text": "100%",
+          "recall_text": "23.0%"
         },
         "missing": {
           "flagged": 194,
           "correct": 127,
           "errors": 4362,
-          "precision": 0.6546,
-          "recall": 0.0291,
-          "f1": 0.0558
+          "precision": 0.654639175257732,
+          "recall": 0.02911508482347547,
+          "f1": 0.055750658472344165,
+          "precision_text": "65.5%",
+          "recall_text": "2.9%"
         },
         "outlier": {
           "flagged": 3,
@@ -107,15 +164,19 @@
           "errors": 4362,
           "precision": 0.0,
           "recall": 0.0,
-          "f1": 0.0
+          "f1": 0.0,
+          "precision_text": "0%",
+          "recall_text": "0%"
         },
         "near_match": {
           "flagged": 42,
           "correct": 20,
           "errors": 4362,
-          "precision": 0.4762,
-          "recall": 0.0046,
-          "f1": 0.0091
+          "precision": 0.47619047619047616,
+          "recall": 0.004585052728106373,
+          "f1": 0.00908265213442325,
+          "precision_text": "47.6%",
+          "recall_text": "0.5%"
         },
         "duplicate_key": {
           "flagged": 1852,
@@ -123,7 +184,9 @@
           "errors": 4362,
           "precision": 0.0,
           "recall": 0.0,
-          "f1": 0.0
+          "f1": 0.0,
+          "precision_text": "0%",
+          "recall_text": "0%"
         },
         "dependency": {
           "flagged": 71,
@@ -131,7 +194,43 @@
           "errors": 4362,
           "precision": 0.0,
           "recall": 0.0,
-          "f1": 0.0
+          "f1": 0.0,
+          "precision_text": "0%",
+          "recall_text": "0%"
+        }
+      },
+      "repair": {
+        "dataset": "beers",
+        "error_cells": 4362,
+        "likely_error_fixes": {
+          "ticked": [
+            "inconsistent_spelling:ounces",
+            "placeholder_missing:ibu",
+            "inconsistent_spelling:brewery_name"
+          ],
+          "cells_changed": 1160,
+          "repaired": 1005,
+          "wrong": 153,
+          "damaged": 2,
+          "rows_deleted": 0,
+          "repaired_text": "23.0%"
+        },
+        "all_available_fixes": {
+          "ticked": [
+            "near_match:style",
+            "inconsistent_spelling:ounces",
+            "placeholder_missing:ibu",
+            "inconsistent_spelling:brewery_name",
+            "near_match:city",
+            "dependency:brewery_id",
+            "dependency:state"
+          ],
+          "cells_changed": 1263,
+          "repaired": 1027,
+          "wrong": 153,
+          "damaged": 83,
+          "rows_deleted": 0,
+          "repaired_text": "23.5%"
         }
       }
     }
