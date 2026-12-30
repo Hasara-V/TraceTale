@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { EngineStatus } from '../../preload'
-import { call, Job, JoinSuggestion, Preview, TableInfo, TableProfile, waitForJob } from './api'
+import {
+  call,
+  CleanResult,
+  Explanation,
+  Job,
+  JoinSuggestion,
+  Preview,
+  SaveResult,
+  TableInfo,
+  TableProfile,
+  waitForJob
+} from './api'
 import { FilePanel, JobList, JoinsView, Overview, PreviewTable, ProfileView, Splitter } from './components'
 
 interface TestResult {
@@ -25,6 +36,10 @@ const STATUS_LABELS: Record<EngineStatus['state'], string> = {
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v))
 
+/** "Likely error" fixes start ticked; "Worth checking" always starts unticked. */
+const defaultTicks = (p: TableProfile): Record<string, boolean> =>
+  Object.fromEntries(p.issues.filter((i) => i.fix).map((i) => [i.id, i.group === 'likely_error']))
+
 export default function App(): React.JSX.Element {
   const [status, setStatus] = useState<EngineStatus>({ state: 'starting', message: 'Starting engine…' })
   const [tables, setTables] = useState<TableInfo[]>([])
@@ -35,6 +50,13 @@ export default function App(): React.JSX.Element {
   const [profileJobs, setProfileJobs] = useState<Record<string, Job>>({})
   const [joins, setJoins] = useState<JoinSuggestion[] | undefined>()
   const [joinJob, setJoinJob] = useState<Job | undefined>()
+  const [ticks, setTicks] = useState<Record<string, Record<string, boolean>>>({})
+  const [cleanJobs, setCleanJobs] = useState<Record<string, Job>>({})
+  const [cleanResults, setCleanResults] = useState<Record<string, CleanResult>>({})
+  const [saved, setSaved] = useState<Record<string, SaveResult>>({})
+  const [explanations, setExplanations] = useState<Record<string, Record<string, Explanation>>>({})
+  const [explainJobs, setExplainJobs] = useState<Record<string, Job>>({})
+  const [cleanBusy, setCleanBusy] = useState(false)
   const [jobs, setJobs] = useState<Record<string, Job>>({})
   const [messages, setMessages] = useState<string[]>([])
   const [testing, setTesting] = useState(false)
@@ -67,7 +89,12 @@ export default function App(): React.JSX.Element {
           track(j)
           setProfileJobs((p) => ({ ...p, [id]: j }))
         })
-        if (done.state === 'done' && done.result) setProfiles((p) => ({ ...p, [id]: done.result! }))
+        if (done.state === 'done' && done.result) {
+          const prof = done.result
+          setProfiles((p) => ({ ...p, [id]: prof }))
+          setTicks((t) => ({ ...t, [id]: defaultTicks(prof) }))
+          setExplanations((e) => ({ ...e, [id]: {} }))
+        }
       } catch (err) {
         setMessages((m) => [...m, (err as Error).message])
       }
@@ -124,6 +151,91 @@ export default function App(): React.JSX.Element {
     const left = await refreshTables()
     if (selected === id) setSelected(left[0]?.id ?? null)
     setJoins(undefined)
+  }
+
+  // ---------------------------------------------------------------- cleaner
+
+  const forget = <T,>(id: string) => (all: Record<string, T>) => {
+    const rest = { ...all }
+    delete rest[id]
+    return rest
+  }
+
+  async function approve(id: string): Promise<void> {
+    const chosen = Object.entries(ticks[id] ?? {})
+      .filter(([, on]) => on)
+      .map(([fid]) => fid)
+    setCleanResults(forget(id))
+    try {
+      const { job } = await call<{ job: Job<CleanResult> }>('clean', { tableId: id }, { findings: chosen })
+      const done = await waitForJob(job, (j) => {
+        track(j)
+        setCleanJobs((c) => ({ ...c, [id]: j }))
+      })
+      if (done.state === 'done' && done.result) setCleanResults((c) => ({ ...c, [id]: done.result! }))
+    } catch (err) {
+      setMessages((m) => [...m, (err as Error).message])
+    }
+  }
+
+  /** After Save or Undo the table has changed: reload its preview and profile it again. */
+  async function tableChanged(id: string): Promise<void> {
+    setPreviews(forget(id))
+    setProfiles(forget(id))
+    setCleanResults(forget(id))
+    setCleanJobs(forget(id))
+    setJoins(undefined)
+    const all = await refreshTables()
+    await profileTable(id)
+    if (all.length >= 2) void runJoins()
+  }
+
+  async function saveClean(id: string): Promise<void> {
+    setCleanBusy(true)
+    try {
+      const res = (await window.tracetale.saveCleaned(id)) as SaveResult
+      if (res.cancelled) return
+      if (!res.ok) {
+        setMessages((m) => [...m, res.message ?? 'The cleaned table could not be saved.'])
+        return
+      }
+      setSaved((s) => ({ ...s, [id]: res }))
+      await tableChanged(id)
+    } finally {
+      setCleanBusy(false)
+    }
+  }
+
+  async function discardClean(id: string): Promise<void> {
+    await call('cleanDiscard', { tableId: id }).catch((err) => setMessages([(err as Error).message]))
+    setCleanResults(forget(id))
+    setCleanJobs(forget(id))
+  }
+
+  async function undoClean(id: string): Promise<void> {
+    setCleanBusy(true)
+    try {
+      await call('cleanUndo', { tableId: id })
+      setSaved(forget(id))
+      await tableChanged(id)
+    } catch (err) {
+      setMessages((m) => [...m, (err as Error).message])
+    } finally {
+      setCleanBusy(false)
+    }
+  }
+
+  async function explain(id: string): Promise<void> {
+    try {
+      const { job } = await call<{ job: Job<{ explanations: Record<string, Explanation> }> }>('explain', { tableId: id })
+      const done = await waitForJob(job, (j) => {
+        track(j)
+        setExplainJobs((e) => ({ ...e, [id]: j }))
+      })
+      if (done.state === 'done' && done.result) setExplanations((e) => ({ ...e, [id]: done.result!.explanations }))
+    } catch (err) {
+      setMessages((m) => [...m, (err as Error).message])
+    }
   }
 
   async function stop(id: string): Promise<void> {
@@ -224,7 +336,25 @@ export default function App(): React.JSX.Element {
         ) : tab === 'overview' && current ? (
           <Overview table={current} profile={profiles[current.id]} />
         ) : tab === 'profile' && current ? (
-          <ProfileView profile={profiles[current.id]} job={profileJobs[current.id]} onRun={() => void profileTable(current.id)} />
+          <ProfileView
+            profile={profiles[current.id]}
+            job={profileJobs[current.id]}
+            onRun={() => void profileTable(current.id)}
+            table={current}
+            ticks={ticks[current.id] ?? {}}
+            onTick={(fid, on) => setTicks((t) => ({ ...t, [current.id]: { ...t[current.id], [fid]: on } }))}
+            onApprove={() => void approve(current.id)}
+            cleanJob={cleanJobs[current.id]}
+            clean={cleanResults[current.id]}
+            onSave={() => void saveClean(current.id)}
+            onDiscard={() => void discardClean(current.id)}
+            onUndo={() => void undoClean(current.id)}
+            saved={saved[current.id]}
+            busy={cleanBusy}
+            explanations={explanations[current.id]}
+            explainJob={explainJobs[current.id]}
+            onExplain={() => void explain(current.id)}
+          />
         ) : (
           <JoinsView joins={joins} names={names} job={joinJob} tableCount={tables.length} onRun={() => void runJoins()} />
         )}

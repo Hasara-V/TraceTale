@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildCsp, SANDBOX_CSP } from '../../app/src/main/csp'
 import { engineCommand } from '../../app/src/main/engine'
-import { allowedFile, authHeaders, resolveRoute } from '../../app/src/main/routes'
+import { allowedFile, authHeaders, checkBody, ENGINE_ROUTES, resolveRoute } from '../../app/src/main/routes'
 import { resolveSandboxFile } from '../../app/src/main/sandbox-paths'
 
 describe('engine routes allow-list', () => {
@@ -58,6 +58,25 @@ describe('engine command', () => {
   it('never puts a token on the command line', () => {
     const c = engineCommand(true, '', 'R')
     expect(c.args.join(' ')).not.toMatch(/token/i)
+  })
+})
+
+describe('request bodies', () => {
+  it('only the clean route takes a body: a short list of finding ids', () => {
+    const clean = ENGINE_ROUTES.clean
+    expect(checkBody(clean, { findings: ['wrong_type:qty', 'duplicate_rows:'] })).toEqual({
+      findings: ['wrong_type:qty', 'duplicate_rows:']
+    })
+    for (const bad of [undefined, null, 'x', { findings: 'x' }, { findings: [1] }, { findings: [''] },
+      { findings: Array(201).fill('a') }, { findings: ['a'.repeat(1001)] }]) {
+      expect(checkBody(clean, bad)).toBeNull()
+    }
+  })
+
+  it('refuses a body on every other route, including a save path', () => {
+    expect(checkBody(ENGINE_ROUTES.cleanUndo, undefined)).toBeUndefined()
+    expect(checkBody(ENGINE_ROUTES.cleanUndo, { path: 'C:\\orders.csv' })).toBeNull()
+    expect(resolveRoute('cleanSave', { tableId: 't1' })).toBeNull() // saving goes through the dialog only
   })
 })
 

@@ -199,7 +199,8 @@ def planted(tmp_path):
     rows[7][2] = "1234x"           # broken zip format
     rows[8][5] = "2023-12-01"      # delivered before ordered
     rows[9][6] = "WI"              # zip 12308 is otherwise always OH
-    rows.append(list(rows[50]))    # exact duplicate row (also repeats id 49)
+    rows.append(list(rows[50]))    # identical in every column to row 50: a duplicate row, not a repeated ID
+    rows.append(["7", "Springfield", "12300", "11", "2024-02-01", "2024-02-03", "IL"])  # same ID 7, other values
     p = tmp_path / "planted.csv"
     with p.open("w", newline="", encoding="utf-8") as f:
         csv.writer(f).writerows(rows)
@@ -222,7 +223,8 @@ def test_profile_finds_each_planted_problem(ws, planted):
     assert found[("date_order", "delivered")].count == 1
     assert found[("dependency", "state")].examples == ["WI"]
     assert found[("duplicate_rows", None)].count == 1
-    assert found[("duplicate_key", "id")].count == 1
+    assert found[("duplicate_key", "id")].count == 1  # only the row with ID 7 and different values
+    assert found[("duplicate_key", "id")].examples == ["7"]
 
 
 def test_profile_counts_match_flagged_cells(ws, planted):

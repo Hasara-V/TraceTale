@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, IpcMainInvokeEvent, shell } from '
 import { appendFileSync, mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { Engine, engineCommand, EngineStatus } from './engine'
-import { ALLOWED_FILE_EXTENSIONS, allowedFile, resolveRoute } from './routes'
+import { ALLOWED_FILE_EXTENSIONS, allowedFile, checkBody, resolveRoute } from './routes'
 import { registerSandboxScheme, Sandbox, SandboxRun } from './sandbox'
 
 registerSandboxScheme() // must happen before 'ready'
@@ -131,11 +131,40 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   ipcMain.handle('engine:status', (event) => (fromOurPage(event) ? engine?.status : null))
-  ipcMain.handle('engine:request', async (event, name: unknown, params: unknown) => {
+  ipcMain.handle('engine:request', async (event, name: unknown, params: unknown, body: unknown) => {
     if (!fromOurPage(event)) return { ok: false, message: 'Request refused.' }
     const route = resolveRoute(name, params)
     if (!route || !engine) return { ok: false, message: 'Unknown request.' }
-    return (await engine.request(route)).body
+    const checked = checkBody(route, body)
+    if (checked === null) return { ok: false, message: 'Request refused.' }
+    return (await engine.request(route, checked)).body
+  })
+
+  // Save a cleaned table. The path comes only from the save dialog here, never from the window.
+  ipcMain.handle('cleaner:save', async (event, tableId: unknown) => {
+    if (!fromOurPage(event) || !win || !engine) return { ok: false, message: 'Request refused.' }
+    const route = resolveRoute('tablePreview', { tableId })
+    if (!route) return { ok: false, message: 'Request refused.' }
+    const tables = ((await engine.request({ method: 'GET', path: '/workspace', timeoutMs: 10_000 })).body as {
+      tables?: { id: string; source_path: string }[]
+    }).tables
+    const table = tables?.find((t) => t.id === tableId)
+    if (!table) return { ok: false, message: 'That table is not in the workspace.' }
+    const src = path.parse(table.source_path)
+    const picked = await dialog.showSaveDialog(win, {
+      title: 'Save the cleaned table as a new file',
+      defaultPath: path.join(src.dir, `${src.name}_cleaned.csv`),
+      filters: [{ name: 'CSV file', extensions: ['csv'] }]
+    })
+    if (picked.canceled || !picked.filePath) return { ok: true, cancelled: true }
+    if (path.resolve(picked.filePath).toLowerCase() === path.resolve(table.source_path).toLowerCase()) {
+      return { ok: false, message: 'TraceTale never overwrites an original file. Choose a new file name.' }
+    }
+    const res = await engine.request(
+      { method: 'POST', path: `/tables/${encodeURIComponent(String(tableId))}/clean/save`, timeoutMs: 300_000 },
+      { path: picked.filePath }
+    )
+    return res.body
   })
 
   ipcMain.handle('workspace:pick-files', async (event) => {

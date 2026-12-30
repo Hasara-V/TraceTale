@@ -1,0 +1,139 @@
+{
+  "commit_before_run": "a94cfe9",
+  "date": "2026-12-30",
+  "method": "cell-level error detection; exact text; dirty vs clean",
+  "results": [
+    {
+      "dataset": "hospital",
+      "rows": 1000,
+      "columns": 20,
+      "cells": 20000,
+      "error_cells": 509,
+      "profile_seconds": 2.2,
+      "score_1_likely_error": {
+        "flagged": 92,
+        "correct": 92,
+        "errors": 509,
+        "precision": 1.0,
+        "recall": 0.1807,
+        "f1": 0.3062
+      },
+      "score_2_all_findings": {
+        "flagged": 246,
+        "correct": 246,
+        "errors": 509,
+        "precision": 1.0,
+        "recall": 0.4833,
+        "f1": 0.6517
+      },
+      "by_kind": {
+        "wrong_type": {
+          "flagged": 92,
+          "correct": 92,
+          "errors": 509,
+          "precision": 1.0,
+          "recall": 0.1807,
+          "f1": 0.3062
+        },
+        "near_match": {
+          "flagged": 154,
+          "correct": 154,
+          "errors": 509,
+          "precision": 1.0,
+          "recall": 0.3026,
+          "f1": 0.4646
+        },
+        "pattern": {
+          "flagged": 92,
+          "correct": 92,
+          "errors": 509,
+          "precision": 1.0,
+          "recall": 0.1807,
+          "f1": 0.3062
+        }
+      }
+    },
+    {
+      "dataset": "beers",
+      "rows": 2410,
+      "columns": 11,
+      "cells": 26510,
+      "error_cells": 4362,
+      "profile_seconds": 1.96,
+      "score_1_likely_error": {
+        "flagged": 1160,
+        "correct": 1158,
+        "errors": 4362,
+        "precision": 0.9983,
+        "recall": 0.2655,
+        "f1": 0.4194
+      },
+      "score_2_all_findings": {
+        "flagged": 3310,
+        "correct": 1305,
+        "errors": 4362,
+        "precision": 0.3943,
+        "recall": 0.2992,
+        "f1": 0.3402
+      },
+      "by_kind": {
+        "inconsistent_spelling": {
+          "flagged": 155,
+          "correct": 153,
+          "errors": 4362,
+          "precision": 0.9871,
+          "recall": 0.0351,
+          "f1": 0.0677
+        },
+        "placeholder_missing": {
+          "flagged": 1005,
+          "correct": 1005,
+          "errors": 4362,
+          "precision": 1.0,
+          "recall": 0.2304,
+          "f1": 0.3745
+        },
+        "missing": {
+          "flagged": 194,
+          "correct": 127,
+          "errors": 4362,
+          "precision": 0.6546,
+          "recall": 0.0291,
+          "f1": 0.0558
+        },
+        "outlier": {
+          "flagged": 3,
+          "correct": 0,
+          "errors": 4362,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "near_match": {
+          "flagged": 42,
+          "correct": 20,
+          "errors": 4362,
+          "precision": 0.4762,
+          "recall": 0.0046,
+          "f1": 0.0091
+        },
+        "duplicate_key": {
+          "flagged": 1852,
+          "correct": 0,
+          "errors": 4362,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "dependency": {
+          "flagged": 71,
+          "correct": 0,
+          "errors": 4362,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      }
+    }
+  ]
+}

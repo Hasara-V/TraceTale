@@ -4,6 +4,10 @@ Original files are only ever opened for reading. CSV, Excel and SQLite values
 are stored as their exact text (VARCHAR), so codes like "01037" keep their
 leading zeros and nothing is silently converted. Parquet keeps its own types.
 Types are inferred later, for analysis only (see profile.py).
+
+Every loaded table gets a hidden row number (ROW_ID: 1 = first data row), so
+each finding and each change can be traced to an exact row. It is never shown
+in previews and never written to exports.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ import pyarrow as pa
 
 ALLOWED_EXTENSIONS = {".csv", ".tsv", ".txt", ".xlsx", ".xlsm", ".xls", ".parquet", ".sqlite", ".sqlite3", ".db"}
 SQLITE_BATCH_ROWS = 50_000
+ROW_ID = "__tt_row"
 
 
 class SourceError(Exception):
@@ -31,6 +36,7 @@ class LoadedTable:
     display_name: str
     rows: int
     columns: list[str]
+    encoding: str | None = None  # CSV text encoding, for the saved cleaning script
 
 
 def quote_ident(name: str) -> str:
@@ -49,18 +55,33 @@ def check_path(path: str) -> Path:
 
 
 def _columns(con: duckdb.DuckDBPyConnection, table: str) -> list[str]:
-    return [r[0] for r in con.execute(f"DESCRIBE {quote_ident(table)}").fetchall()]
+    """The user's columns, without the hidden row number."""
+    return [r[0] for r in con.execute(f"DESCRIBE {quote_ident(table)}").fetchall() if r[0] != ROW_ID]
+
+
+def _add_row_numbers(con: duckdb.DuckDBPyConnection, table: str, file_name: str) -> None:
+    """Add the hidden row number. rowid follows the order rows were read, so row 1 is the first data row."""
+    t = quote_ident(table)
+    names = [r[0] for r in con.execute(f"DESCRIBE {t}").fetchall()]
+    if ROW_ID in names:
+        raise SourceError(f"{file_name} has a column named {ROW_ID}, which TraceTale uses itself. Rename it first.")
+    tmp = quote_ident(table + "__numbered")
+    con.execute(f"CREATE TABLE {tmp} AS SELECT CAST(rowid + 1 AS BIGINT) AS {ROW_ID}, * FROM {t} ORDER BY rowid")
+    con.execute(f"DROP TABLE {t}")
+    con.execute(f"ALTER TABLE {tmp} RENAME TO {t}")
 
 
 def _count(con: duckdb.DuckDBPyConnection, table: str) -> int:
     return con.execute(f"SELECT count(*) FROM {quote_ident(table)}").fetchone()[0]
 
 
-def _load_csv(con, path: Path, table: str) -> None:
+def _load_csv(con, path: Path, table: str) -> str:
+    """Load a CSV and return the encoding it was read with."""
     delim = "\t" if path.suffix.lower() == ".tsv" else None
     opts = "all_varchar=true, header=true" + (", delim='\\t'" if delim else "")
     try:
         con.execute(f"CREATE TABLE {quote_ident(table)} AS SELECT * FROM read_csv(?, {opts})", [str(path)])
+        return "utf-8"
     except duckdb.InvalidInputException as e:
         if "unicode" not in str(e).lower() and "utf" not in str(e).lower():
             raise SourceError(f"{path.name} could not be read as CSV: {str(e).splitlines()[0]}") from e
@@ -69,6 +90,7 @@ def _load_csv(con, path: Path, table: str) -> None:
             f"CREATE TABLE {quote_ident(table)} AS SELECT * FROM read_csv(?, {opts}, encoding='latin-1')",
             [str(path)],
         )
+        return "latin-1"
 
 
 def _load_parquet(con, path: Path, table: str) -> None:
@@ -144,14 +166,14 @@ def load_file(con: duckdb.DuckDBPyConnection, path: str, new_table_name) -> list
     ext = p.suffix.lower()
     loaded: list[LoadedTable] = []
 
-    def done(table: str, part: str | None, display: str) -> None:
-        loaded.append(LoadedTable(table, str(p), part, display, _count(con, table), _columns(con, table)))
+    def done(table: str, part: str | None, display: str, encoding: str | None = None) -> None:
+        _add_row_numbers(con, table, p.name)
+        loaded.append(LoadedTable(table, str(p), part, display, _count(con, table), _columns(con, table), encoding))
 
     try:
         if ext in (".csv", ".tsv", ".txt"):
             t = new_table_name()
-            _load_csv(con, p, t)
-            done(t, None, p.name)
+            done(t, None, p.name, _load_csv(con, p, t))
         elif ext == ".parquet":
             t = new_table_name()
             _load_parquet(con, p, t)

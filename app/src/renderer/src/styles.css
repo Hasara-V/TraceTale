@@ -275,10 +275,16 @@ h2 {
   white-space: nowrap;
 }
 
+/* No top padding on the scroll container: a sticky table header sticks to the padding edge,
+   and rows would show through a 16px gap above it. The first child gets the space instead. */
 .view {
-  padding: 16px;
+  padding: 0 16px 16px;
   overflow: auto;
   flex: 1;
+}
+
+.view > :first-child {
+  margin-top: 16px;
 }
 
 .view.center {
@@ -354,14 +360,16 @@ h2 {
   font-size: 13px;
 }
 
+/* Solid background and an inset shadow for the line: borders on sticky cells vanish with border-collapse. */
 .grid th {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--surface-2);
   text-align: left;
   font-weight: 600;
   color: var(--muted);
-  border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 -1px 0 var(--border);
   padding: 6px 8px;
   white-space: nowrap;
 }
@@ -621,4 +629,191 @@ button:focus-visible,
 
 .warn-text {
   color: var(--warn);
+}
+
+/* ------------------------------------------------------------ cleaner */
+
+.view-actions.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.finding-group {
+  margin-bottom: 18px;
+}
+
+.finding-group h3,
+.clean-review h3 {
+  font-size: 15px;
+  margin: 8px 0 2px;
+}
+
+.finding-group .count {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  margin-left: 4px;
+}
+
+.group-likely_error .count {
+  color: var(--error);
+  background: var(--error-bg);
+}
+
+.group-worth_checking .count {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.finding-group > p {
+  margin: 0 0 6px;
+}
+
+.tick-col {
+  width: 1%;
+  text-align: center;
+}
+
+.tick-col input {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  cursor: pointer;
+}
+
+.fix-text {
+  color: var(--brand-2);
+  margin-top: 2px;
+}
+
+.ai-text {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-left: 3px solid var(--brand-2);
+  background: var(--brand-soft);
+  border-radius: 0 4px 4px 0;
+}
+
+.ai-label {
+  font-weight: 700;
+  font-size: 10.5px;
+  color: var(--brand-2);
+  margin-right: 4px;
+}
+
+.approve-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.06);
+}
+
+.clean-review {
+  border: 1px solid var(--brand-2);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  background: var(--surface);
+}
+
+.review-top {
+  display: flex;
+  gap: 18px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  margin: 6px 0;
+}
+
+.before-after {
+  width: auto;
+  min-width: 280px;
+}
+
+.before-after .changed {
+  font-weight: 700;
+  color: var(--brand);
+}
+
+.review-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 260px;
+}
+
+.finding-changes {
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.finding-changes summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.changes {
+  margin: 4px 0 4px 16px;
+  width: auto;
+}
+
+.changes td.before {
+  background: var(--error-bg);
+}
+
+.changes td.after {
+  background: var(--ok-bg);
+}
+
+.banner.inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius);
+}
+
+/* ------------------------------------------------------------ joins */
+
+.big-num {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.joins .note {
+  text-align: left;
+  max-width: 260px;
+  margin-left: auto;
+}
+
+.joins tr.many-to-many td {
+  border-bottom: none;
+}
+
+.warning-row td {
+  padding-top: 0;
+}
+
+.join-warning {
+  padding: 6px 8px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid #ecd3a0;
+  border-radius: 4px;
+}
+
+.join-warning code {
+  font-family: var(--mono);
 }

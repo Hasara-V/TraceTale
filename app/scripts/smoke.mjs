@@ -80,7 +80,7 @@ for (let run = 1; run <= runs; run++) {
     await sleep(200)
     probing = false
     console.log(`page sees bridge: ${probe.keys.join(', ')}`)
-    if (probe.keys.join(',') !== 'addDroppedFiles,engineRequest,engineStatus,onEngineStatus,pickFiles') fail('unexpected bridge functions')
+    if (probe.keys.join(',') !== 'addDroppedFiles,engineRequest,engineStatus,onEngineStatus,pickFiles,saveCleaned') fail('unexpected bridge functions')
     if (probe.hasRequire || probe.hasProcess) fail('Node APIs are visible in the page')
     if (!probe.fetchBlocked) fail('page could make a network request')
     else console.log('page network request: blocked by CSP')

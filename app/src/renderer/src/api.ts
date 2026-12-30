@@ -7,6 +7,9 @@ export interface TableInfo {
   source_part: string | null
   rows: number
   columns: string[]
+  encoding: string | null
+  cleaned: number
+  saved_path: string | null
 }
 
 export interface Preview {
@@ -25,6 +28,10 @@ export interface Issue {
   detail: string
   examples: (string | null)[]
   related_column: string | null
+  id: string
+  group: 'likely_error' | 'worth_checking'
+  fix: string | null
+  fix_rows: number
 }
 
 export interface ColumnProfile {
@@ -51,7 +58,64 @@ export interface JoinSuggestion {
   right_table: string
   right_column: string
   overlap: number
+  overlap_text: string
   relationship: string
+  left_rows: number
+  right_rows: number
+  joined_rows: number
+  overlap_without_leading_zeros: number | null
+  note: string | null
+  warning: string | null
+  biggest_key: string | null
+  biggest_key_rows: number
+}
+
+export interface CellChange {
+  row: number
+  column: string
+  before: string | null
+  after: string | null
+}
+
+export interface FindingResult {
+  id: string
+  kind: string
+  column: string | null
+  changed: number
+  protected: number
+  disagree: number
+  taken: number
+  examples: CellChange[]
+}
+
+export interface CleanResult {
+  table: string
+  chosen: string[]
+  rows_before: number
+  rows_after: number
+  columns_before: number
+  columns_after: number
+  cells_changed: number
+  empty_before: number
+  empty_after: number
+  rows_deleted: number
+  changed_by_column: Record<string, number>
+  findings: FindingResult[]
+  deleted_examples: { row: number; values: (string | null)[] }[]
+  warnings: string[]
+}
+
+export interface SaveResult {
+  ok: boolean
+  cancelled?: boolean
+  message?: string
+  path?: string
+  script_path?: string
+  table?: TableInfo
+}
+
+export interface Explanation {
+  text: string | null
   note: string | null
 }
 
@@ -76,8 +140,12 @@ function isFailure(x: unknown): x is Failure {
   return !!x && typeof x === 'object' && (x as Failure).ok === false
 }
 
-export async function call<T>(name: Parameters<typeof window.tracetale.engineRequest>[0], params?: Record<string, string>): Promise<T> {
-  const res = await bridge().engineRequest(name, params)
+export async function call<T>(
+  name: Parameters<typeof window.tracetale.engineRequest>[0],
+  params?: Record<string, string>,
+  body?: { findings: string[] }
+): Promise<T> {
+  const res = await bridge().engineRequest(name, params, body)
   if (isFailure(res)) throw new Error(res.message)
   if (res && typeof res === 'object' && 'detail' in res) throw new Error('The engine rejected the request.')
   return res as T
@@ -111,4 +179,13 @@ export const KIND_LABELS: Record<string, string> = {
 }
 
 export const fmt = (n: number): string => n.toLocaleString('en-US')
-export const pct = (x: number): string => (x < 0.001 && x > 0 ? '<0.1%' : `${(x * 100).toFixed(1)}%`)
+
+/** part/total as a percentage that never hides exceptions: never "100.0%" or "0.0%" when some rows differ. */
+export function pctOf(part: number, total: number): string {
+  if (total <= 0 || part <= 0) return '0%'
+  if (part >= total) return '100%'
+  const v = Math.round((part / total) * 1000) / 10
+  if (v >= 100) return '>99.9%'
+  if (v <= 0) return '<0.1%'
+  return `${v.toFixed(1)}%`
+}

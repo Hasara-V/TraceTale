@@ -81,3 +81,60 @@ def test_token_never_logged(caplog):
     c.get("/health", headers=auth("x" * 40))
     assert caplog.records, "expected request log lines"
     assert TOKEN not in caplog.text
+
+
+# ------------------------------------------------------------------ cleaning routes
+
+
+def wait(c, job):
+    import time
+
+    for _ in range(300):
+        job = c.get(f"/jobs/{job['id']}", headers=auth()).json()
+        if job["state"] != "running":
+            return job
+        time.sleep(0.05)
+    pytest.fail("job did not finish")
+
+
+@pytest.fixture
+def loaded(tmp_path):
+    src = tmp_path / "small.csv"
+    src.write_bytes(b"id,qty\n" + b"".join(f"{i},{i % 4}\n".encode() for i in range(1, 41)) + b"41,lots\n")
+    replies = []
+    c = client_for(llm_factory=lambda **kw: FakeLLM(replies or ["{}"]))
+    job = c.post("/workspace/files", json={"paths": [str(src)]}, headers=auth()).json()["job"]
+    table = wait(c, job)["result"]["tables"][0]
+    prof = wait(c, c.post(f"/tables/{table['id']}/profile", headers=auth()).json()["job"])["result"]
+    return c, table, prof, src, replies
+
+
+def test_clean_save_and_undo_over_http(loaded, tmp_path):
+    c, table, prof, src, _ = loaded
+    tid = table["id"]
+    assert "wrong_type:qty" in [i["id"] for i in prof["issues"]]
+    res = wait(c, c.post(f"/tables/{tid}/clean", json={"findings": ["wrong_type:qty"]}, headers=auth()).json()["job"])
+    assert res["state"] == "done" and res["result"]["cells_changed"] == 1
+    out = tmp_path / "small_cleaned.csv"
+    saved = c.post(f"/tables/{tid}/clean/save", json={"path": str(out)}, headers=auth()).json()
+    assert saved["ok"] and out.read_text(encoding="utf-8").splitlines()[-1] == "41,"
+    assert c.post(f"/tables/{tid}/clean/undo", headers=auth()).json()["table"]["cleaned"] == 0
+    refused = c.post(f"/tables/{tid}/clean/save", json={"path": str(src)}, headers=auth())
+    assert refused.status_code == 400  # nothing to save, and never the original
+
+
+def test_clean_refuses_unknown_findings_over_http(loaded):
+    c, table, *_ = loaded
+    job = c.post(f"/tables/{table['id']}/clean", json={"findings": ["nope:x"]}, headers=auth()).json()["job"]
+    done = wait(c, job)
+    assert done["state"] == "failed" and "Profile the table again" in done["error"]
+
+
+def test_explain_uses_the_model_and_checks_numbers(loaded):
+    import json
+
+    c, table, prof, _, replies = loaded
+    replies.append(json.dumps({"wrong_type:qty": "One value is text, not a number; check the source system."}))
+    done = wait(c, c.post(f"/tables/{table['id']}/explain", headers=auth()).json()["job"])
+    assert done["state"] == "done"
+    assert done["result"]["explanations"]["wrong_type:qty"]["text"].startswith("One value is text")

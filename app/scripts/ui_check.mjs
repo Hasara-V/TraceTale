@@ -1,12 +1,16 @@
 // Window check with the real app: add all Olist files through the "Add files" button,
 // wait for previews, profiles and joins, and check the window never freezes.
+// Then the Cleaner on a small file with known problems: two groups, default ticks,
+// approve -> before/after -> save a new file -> undo. The original file must not change.
 //
 //   node scripts/ui_check.mjs [--exe <path>] [--shots <folder>]
 //
 // The Windows file dialog cannot be driven by a test, so this replaces
 // dialog.showOpenDialog in the main process with one that returns the Olist files.
 
-import { readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright-core'
@@ -19,6 +23,19 @@ const shots = argv.includes('--shots') ? argv[argv.indexOf('--shots') + 1] : nul
 const olist = path.join(repo, 'data', 'olist')
 const files = readdirSync(olist).filter((f) => f.endsWith('.csv')).map((f) => path.join(olist, f))
 const rejected = [path.join(repo, '.env'), path.join(repo, 'local', 'plan.pdf')] // must be refused, never read
+
+// A small file with one problem of each kind the Cleaner can fix, plus repeat IDs (worth checking).
+const work = mkdtempSync(path.join(tmpdir(), 'tt-ui-'))
+const messy = path.join(work, 'messy_shop.csv')
+const lines = ['id,zip,state,city,qty']
+const states = ['IL', 'IN', 'OH', 'MI', 'WI']
+for (let i = 1; i <= 100; i++) lines.push(`${i},0${12300 + (i % 20)},${states[(i % 20) % 5]},Springfield,${1 + (i % 5)}`)
+lines[4] = '4,012304,WI,Springfield,lots' // wrong type
+lines.push(lines[20]) // identical to row 20
+lines.push('5,012305,IN,Springfield,3') // same ID, different values
+writeFileSync(messy, lines.join('\n') + '\n')
+const sha = (f) => createHash('sha256').update(readFileSync(f)).digest('hex')
+const messySha = sha(messy)
 
 let failed = false
 const fail = (m) => {
@@ -35,7 +52,7 @@ await page.getByText('Engine connected').waitFor({ timeout: 60_000 })
 
 await app.evaluate(({ dialog }, paths) => {
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: paths })
-}, [...files, ...rejected])
+}, [...files, messy, ...rejected])
 
 // Responsiveness: a timer in the page records the longest gap between ticks while work runs.
 await page.evaluate(() => {
@@ -50,8 +67,8 @@ await page.evaluate(() => {
 
 const t0 = Date.now()
 await page.getByRole('button', { name: 'Add files…' }).click()
-await page.locator('.file-item').nth(files.length - 1).waitFor({ timeout: 120_000 })
-ok(`${files.length} tables listed after ${Date.now() - t0} ms`)
+await page.locator('.file-item').nth(files.length).waitFor({ timeout: 120_000 })
+ok(`${files.length + 1} tables listed after ${Date.now() - t0} ms`)
 
 for (const name of ['.env', 'plan.pdf']) {
   if (await page.getByText(`${name}: not a CSV, Excel, Parquet or SQLite file.`).isVisible()) ok(`${name} refused with a message`)
@@ -94,12 +111,76 @@ const missingRow = page.locator('table.issues tbody tr', { hasText: 'order_deliv
 ok(`orders profile: ${(await missingRow.innerText()).replace(/\s+/g, ' ').slice(0, 90)}`)
 if (shots) await page.screenshot({ path: path.join(shots, '2-profile-orders.png') })
 
+// Groups: the missing delivery date is "Worth checking" and starts unticked (it has no automatic fix at all).
+const worth = page.locator('section[aria-label="Worth checking"]')
+if (await worth.locator('tr', { hasText: 'order_delivered_customer_date' }).count()) ok('missing delivery date is under Worth checking')
+else fail('missing delivery date is not under Worth checking')
+
+// e. Sticky header: after scrolling, nothing may show above the header row.
+await page.setViewportSize({ width: 1440, height: 560 }).catch(() => undefined)
+const headerGap = await page.evaluate(() => {
+  const view = document.querySelector('.profile-view')
+  const table = view.querySelector('table.issues')
+  view.scrollTop = table.offsetTop + 120
+  const v = view.getBoundingClientRect()
+  const hits = []
+  for (const dy of [0.5, 2, 6, 12]) {
+    const el = document.elementFromPoint(v.left + 60, v.top + dy)
+    hits.push(el?.closest('th') ? 'th' : el?.closest('td') ? 'td' : el?.tagName ?? 'none')
+  }
+  return { scrolled: view.scrollTop, hits }
+})
+if (headerGap.scrolled > 0 && headerGap.hits.every((h) => h === "th")) ok(`sticky header has no gap above it (scrolled ${headerGap.scrolled}px)`)
+else fail(`rows show above the sticky header: ${JSON.stringify(headerGap)}`)
+if (shots) await page.screenshot({ path: path.join(shots, '2b-profile-scrolled.png') })
+await page.setViewportSize({ width: 1440, height: 900 }).catch(() => undefined)
+
+// Cleaner on the small file.
+await page.locator('.file-item', { hasText: 'messy_shop.csv' }).click()
+await page.locator('section[aria-label="Likely errors"]').waitFor({ timeout: 60_000 })
+const box = (id) => page.locator(`tr[data-finding="${id}"] input[type=checkbox]`)
+const checked = async (id) => ((await box(id).count()) ? await box(id).isChecked() : null)
+const likelyOn = (await checked('wrong_type:qty')) === true && (await checked('duplicate_rows:')) === true
+const worthOff = (await checked('dependency:state')) !== true && (await page.locator('tr[data-finding="duplicate_key:id"] input').count()) === 0
+if (likelyOn) ok('"Likely error" fixes start ticked')
+else fail('"Likely error" fixes are not ticked by default')
+if (worthOff) ok('"Worth checking" boxes start unticked; repeated IDs have no automatic fix')
+else fail('a "Worth checking" finding starts ticked')
+const before = await page.locator('.preview tbody tr').nth(3).innerText()
+await page.getByRole('button', { name: 'Approve and run on the full table' }).click()
+await page.locator('.clean-review').waitFor({ timeout: 60_000 })
+const review = (await page.locator('.before-after').innerText()).replace(/\s+/g, ' ')
+ok(`before/after: ${review}`)
+if (!/Rows 102 101/.test(review)) fail('before/after rows are not 102 -> 101')
+if ((await page.locator('.preview tbody tr').nth(3).innerText()) !== before) fail('the table changed before Save')
+if (shots) await page.screenshot({ path: path.join(shots, '4-cleaner-review.png') })
+
+const out = path.join(work, 'messy_shop_cleaned.csv')
+await app.evaluate(({ dialog }, file) => {
+  dialog.showSaveDialog = async () => ({ canceled: false, filePath: file })
+}, out)
+await page.getByRole('button', { name: 'Save cleaned copy…' }).click()
+await page.getByText('Using the cleaned table.').waitFor({ timeout: 60_000 })
+const savedRows = readFileSync(out, 'utf8').trim().split('\n')
+if (existsSync(out) && savedRows.length === 102 && savedRows[0] === 'id,zip,state,city,qty') ok('cleaned copy saved as a new file, without the hidden row number')
+else fail(`saved file looks wrong: ${savedRows.length} lines, header ${savedRows[0]}`)
+if (existsSync(path.join(work, 'messy_shop_cleaned.cleaning.py'))) ok('cleaning script saved next to it')
+else fail('cleaning script missing')
+if (sha(messy) === messySha) ok('original file unchanged (same SHA-256)')
+else fail('ORIGINAL FILE CHANGED')
+if (shots) await page.screenshot({ path: path.join(shots, '5-cleaner-saved.png') })
+await page.getByRole('button', { name: 'Undo cleaning' }).click()
+await page.locator('.file-item', { hasText: 'messy_shop.csv' }).getByText('102 rows').waitFor({ timeout: 60_000 })
+ok('undo brings back all 102 rows')
+
 await page.getByRole('tab', { name: 'Joins' }).click()
 await page.locator('.view table tbody tr').first().waitFor({ timeout: 60_000 })
 const joinRows = await page.locator('.view table tbody tr').count()
-const zipNote = await page.getByText('leading zeros are ignored').first().isVisible()
-ok(`${joinRows} join suggestions; leading-zero note shown: ${zipNote}`)
+const zipNote = await page.getByText('would match if leading zeros were ignored').first().isVisible()
+const warnings = await page.locator('.join-warning').count()
+ok(`${joinRows} join suggestions; leading-zero note shown: ${zipNote}; many-to-many warnings: ${warnings}`)
 if (!zipNote) fail('zip join note missing')
+if (!warnings) fail('no many-to-many warning shown (Olist zip codes repeat on both sides)')
 if (shots) await page.screenshot({ path: path.join(shots, '3-joins.png') })
 
 const closed = app.waitForEvent('close')

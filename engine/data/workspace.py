@@ -1,23 +1,28 @@
-"""The session workspace: loaded tables, previews, profiles, joins and sandbox exports.
+"""The session workspace: loaded tables, previews, profiles, joins, cleaning and sandbox exports.
 
 Tables live in a DuckDB database file for this engine session (deleted when
-the engine stops). Original files are only read, never written.
+the engine stops). Original files are only read, never written: a cleaned
+table is saved as a new file, and the original stays in the session so the
+cleaning can be undone.
 """
 
 from __future__ import annotations
 
 import itertools
+import os
 import threading
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import duckdb
 import pyarrow as pa
 
+from engine.data.cleaner import CleanerError, CleanResult, Work, all_changes, build_candidate, candidate_name
+from engine.data.cleaning_script import make_script
 from engine.data.joins import suggest_joins
 from engine.data.profile import TableProfile, profile_table
-from engine.data.sources import LoadedTable, SourceError, load_file
+from engine.data.sources import ROW_ID, LoadedTable, SourceError, load_file
 from engine.data.sources import quote_ident as q
 
 PREVIEW_ROWS = 100
@@ -36,9 +41,21 @@ class TableInfo:
     source_part: str | None
     rows: int
     columns: list[str]
+    encoding: str | None = None
+    cleaned: int = 0  # saved cleaning steps; the workspace uses the cleaned table
+    saved_path: str | None = None  # where the last cleaned copy was saved
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+@dataclass
+class Candidate:
+    """A cleaned copy waiting for Save or Discard."""
+    result: CleanResult
+    changes: list[list]  # [row, column, before, after]
+    deleted: list[int]
+    findings: list[str] = field(default_factory=list)
 
 
 class Workspace:
@@ -50,6 +67,8 @@ class Workspace:
         self.lock = threading.RLock()  # one writer at a time; reads use their own cursors
         self.tables: dict[str, TableInfo] = {}
         self.profiles: dict[str, TableProfile] = {}
+        self.candidates: dict[str, Candidate] = {}
+        self.history: dict[str, list[str]] = {}  # earlier versions of a cleaned table, oldest first
         self._ids = itertools.count(1)
 
     def cursor(self) -> duckdb.DuckDBPyConnection:
@@ -82,7 +101,8 @@ class Workspace:
                 raise WorkspaceError(str(e)) from e
             infos = []
             for lt in loaded:
-                info = TableInfo(lt.table, lt.display_name, lt.source_path, lt.source_part, lt.rows, lt.columns)
+                info = TableInfo(lt.table, lt.display_name, lt.source_path, lt.source_part, lt.rows, lt.columns,
+                                 lt.encoding)
                 self.tables[info.id] = info
                 infos.append(info)
             return infos
@@ -90,17 +110,23 @@ class Workspace:
     def remove(self, table_id: str) -> None:
         self._table(table_id)
         with self.lock:
-            self.cursor().execute(f"DROP TABLE IF EXISTS {q(table_id)}")
+            cur = self.cursor()
+            for name in [table_id, candidate_name(table_id), *self.history.pop(table_id, [])]:
+                cur.execute(f"DROP TABLE IF EXISTS {q(name)}")
+            Work(table_id).drop(cur)
             self.tables.pop(table_id, None)
             self.profiles.pop(table_id, None)
+            self.candidates.pop(table_id, None)
 
     # ---------------------------------------------------------------- reads
 
     def preview(self, table_id: str, limit: int = PREVIEW_ROWS) -> dict:
         info = self._table(table_id)
         cur = self.cursor()
+        # The hidden row number is never shown.
         result = cur.execute(
-            f"SELECT * FROM {q(table_id)} ORDER BY rowid LIMIT ?", [min(max(limit, 1), PREVIEW_ROWS)]
+            f"SELECT * EXCLUDE ({q(ROW_ID)}) FROM {q(table_id)} ORDER BY {q(ROW_ID)} LIMIT ?",
+            [min(max(limit, 1), PREVIEW_ROWS)],
         )
         types = [d[1] for d in result.description]
         rows = result.fetchall()
@@ -124,11 +150,114 @@ class Workspace:
         names = {t.id: t.display_name for t in self.tables.values()}
         return [s.to_dict() for s in suggest_joins(self.cursor(), names)]
 
+    # ---------------------------------------------------------------- cleaning
+
+    def clean(self, table_id: str, finding_ids: list[str]) -> dict:
+        """Build a cleaned copy from the ticked findings. Nothing is kept until save_clean()."""
+        self._table(table_id)
+        profile = self.profiles.get(table_id)
+        if not profile:
+            raise WorkspaceError("Profile the table first.")
+        with self.lock:
+            cur = self.cursor()
+            try:
+                result = build_candidate(cur, table_id, profile, finding_ids)
+            except CleanerError as e:
+                self._drop_candidate(cur, table_id)
+                raise WorkspaceError(str(e)) from e
+            changes, deleted = all_changes(cur, table_id)
+            self.candidates[table_id] = Candidate(result, changes, deleted, list(result.chosen))
+            return result.to_dict()
+
+    def discard_clean(self, table_id: str) -> None:
+        self._table(table_id)
+        with self.lock:
+            self._drop_candidate(self.cursor(), table_id)
+
+    def _drop_candidate(self, cur: duckdb.DuckDBPyConnection, table_id: str) -> None:
+        cur.execute(f"DROP TABLE IF EXISTS {q(candidate_name(table_id))}")
+        Work(table_id).drop(cur)
+        self.candidates.pop(table_id, None)
+
+    def save_clean(self, table_id: str, path: str) -> dict:
+        """Write the cleaned copy to a NEW csv file (plus its cleaning script) and use it in the workspace."""
+        info = self._table(table_id)
+        cand = self.candidates.get(table_id)
+        if not cand:
+            raise WorkspaceError("There are no cleaning results to save. Run the Cleaner first.")
+        out = Path(path)
+        if out.suffix.lower() != ".csv":
+            raise WorkspaceError("Save the cleaned table as a .csv file.")
+        if not out.parent.is_dir():
+            raise WorkspaceError("That folder does not exist.")
+        sources = {Path(t.source_path).resolve() for t in self.tables.values()}
+        if out.resolve() in sources:
+            raise WorkspaceError("TraceTale never overwrites an original file. Choose a new file name.")
+        script_path = out.with_name(out.stem + ".cleaning.py")
+        with self.lock:
+            cur = self.cursor()
+            tmp = out.with_name(f".{out.name}.{uuid.uuid4().hex[:8]}.part")
+            literal = str(tmp).replace("'", "''")
+            try:
+                cur.execute(
+                    f"COPY (SELECT * EXCLUDE ({q(ROW_ID)}) FROM {q(cand.result.candidate)} ORDER BY {q(ROW_ID)}) "
+                    f"TO '{literal}' (FORMAT csv, HEADER true)"
+                )
+                os.replace(tmp, out)
+            except (duckdb.Error, OSError) as e:
+                tmp.unlink(missing_ok=True)
+                raise WorkspaceError(f"Could not save {out.name}: {e}") from e
+            script = make_script(
+                table=info.display_name, findings=cand.findings, rows=cand.result.rows_before,
+                changes=cand.changes, deleted=cand.deleted,
+                delimiter=self._delimiter(info), encoding=info.encoding or "utf-8",
+            )
+            script_path.write_text(script, encoding="utf-8", newline="\n")
+            # Keep the previous version in the session, so the cleaning can be undone.
+            old = f"{table_id}__v{len(self.history.get(table_id, []))}"
+            cur.execute(f"ALTER TABLE {q(table_id)} RENAME TO {q(old)}")
+            cur.execute(f"ALTER TABLE {q(cand.result.candidate)} RENAME TO {q(table_id)}")
+            self.history.setdefault(table_id, []).append(old)
+            self._drop_candidate(cur, table_id)
+            self.profiles.pop(table_id, None)
+            info.rows = cand.result.rows_after
+            info.cleaned += 1
+            info.saved_path = str(out)
+            return {"ok": True, "path": str(out), "script_path": str(script_path), "table": info.to_dict()}
+
+    def undo_clean(self, table_id: str) -> dict:
+        """Go back to the version before the last saved cleaning. Saved files are left where they are."""
+        info = self._table(table_id)
+        versions = self.history.get(table_id)
+        if not versions:
+            raise WorkspaceError("There is no cleaning to undo.")
+        with self.lock:
+            cur = self.cursor()
+            self._drop_candidate(cur, table_id)
+            cur.execute(f"DROP TABLE {q(table_id)}")
+            cur.execute(f"ALTER TABLE {q(versions.pop())} RENAME TO {q(table_id)}")
+            self.profiles.pop(table_id, None)
+            info.rows = cur.execute(f"SELECT count(*) FROM {q(table_id)}").fetchone()[0]
+            info.cleaned -= 1
+            if not info.cleaned:
+                info.saved_path = None
+            return {"ok": True, "table": info.to_dict()}
+
+    def _delimiter(self, info: TableInfo) -> str:
+        if Path(info.source_path).suffix.lower() not in (".csv", ".tsv", ".txt"):
+            return ","
+        try:
+            row = self.cursor().execute("SELECT Delimiter FROM sniff_csv(?)", [info.source_path]).fetchone()
+            return row[0] if row and len(row[0]) == 1 else ","
+        except duckdb.Error:
+            return ","
+
     # ---------------------------------------------------------------- sandbox
 
     def arrow_table(self, table_id: str) -> pa.Table:
         self._table(table_id)
-        return self.cursor().sql(f"SELECT * FROM {q(table_id)} ORDER BY rowid").to_arrow_table()
+        return self.cursor().sql(
+            f"SELECT * EXCLUDE ({q(ROW_ID)}) FROM {q(table_id)} ORDER BY {q(ROW_ID)}").to_arrow_table()
 
     def export_arrow(self, table_id: str, max_bytes: int = SANDBOX_MAX_BYTES) -> bytes:
         """The whole table as an Arrow IPC stream, refused if it is too large for the sandbox."""

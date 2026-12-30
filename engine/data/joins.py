@@ -1,8 +1,12 @@
 """Suggest how loaded tables join, by matching column names and checking real value overlap.
 
-Values are compared exactly as stored. If two columns only match after
-removing leading zeros (Olist: customers "1037" vs geolocation "01037"),
-the suggestion says so instead of hiding the difference.
+Values are compared exactly as stored, and the exact match is the main
+number. If more values match after removing leading zeros (Olist: customers
+"1037" vs geolocation "01037"), that is only a note: values are never changed.
+
+The joined row count comes from per-key counts (sum of left count x right
+count over matching keys), so the size of a join is known before it is run.
+Many-to-many joins get a warning: rows repeat, so totals can come out too high.
 """
 
 from __future__ import annotations
@@ -12,7 +16,9 @@ from dataclasses import asdict, dataclass
 
 import duckdb
 
+from engine.data.sources import ROW_ID
 from engine.data.sources import quote_ident as q
+from engine.data.text import share_text
 
 SAMPLE_DISTINCT = 50_000
 MIN_OVERLAP = 0.5
@@ -26,9 +32,17 @@ class JoinSuggestion:
     left_column: str
     right_table: str
     right_column: str
-    overlap: float  # share of the smaller side's distinct values found in the other side
+    overlap: float  # EXACT match: share of the smaller side's distinct values found in the other side
+    overlap_text: str
     relationship: str  # one-to-one, one-to-many, many-to-one, many-to-many
+    left_rows: int
+    right_rows: int
+    joined_rows: int  # rows an inner join on exact values would return, from per-key counts
+    overlap_without_leading_zeros: float | None = None
     note: str | None = None
+    warning: str | None = None
+    biggest_key: str | None = None  # the key value that repeats the most rows (many-to-many only)
+    biggest_key_rows: int = 0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -68,8 +82,8 @@ def _values(table: str, col: str, normalized: bool) -> str:
     return f"(SELECT DISTINCT {v} AS v FROM {q(table)} WHERE {q(col)} IS NOT NULL)"
 
 
-def _overlap(con, lt, lc, rt, rc, normalized=False) -> float:
-    """Share of the smaller side's distinct values that also appear in the other side.
+def _overlap(con, lt, lc, rt, rc, normalized=False) -> tuple[int, int]:
+    """(found, checked): how many of the smaller side's distinct values also appear in the other side.
 
     Only the smaller side is sampled; each sampled value is looked up in ALL of the
     other side's values. (Sampling both sides would make matching keys look ~50% apart.)
@@ -77,13 +91,32 @@ def _overlap(con, lt, lc, rt, rc, normalized=False) -> float:
     a, b = _values(lt, lc, normalized), _values(rt, rc, normalized)
     na, nb = con.execute(f"SELECT (SELECT count(*) FROM {a}), (SELECT count(*) FROM {b})").fetchone()
     if not na or not nb:
-        return 0.0
+        return 0, 0
     small, big = (a, b) if na <= nb else (b, a)
     sampled, found = con.execute(
         f"SELECT count(*), count(*) FILTER (WHERE s.v IN (SELECT v FROM {big})) "
         f"FROM (SELECT v FROM {small} LIMIT {SAMPLE_DISTINCT}) s"
     ).fetchone()
-    return found / sampled if sampled else 0.0
+    return found, sampled
+
+
+def _key_counts(table: str, col: str) -> str:
+    return (f"(SELECT CAST({q(col)} AS VARCHAR) AS k, count(*) AS n FROM {q(table)} "
+            f"WHERE {q(col)} IS NOT NULL GROUP BY 1)")
+
+
+def join_size(con, lt, lc, rt, rc) -> tuple[int, int, int, str | None, int]:
+    """(left rows, right rows, joined rows, key repeating the most rows, its joined rows), from per-key counts.
+
+    The join itself is never run: for each exact key value, joined rows = left count x right count.
+    """
+    left_rows, right_rows = con.execute(
+        f"SELECT (SELECT count(*) FROM {q(lt)}), (SELECT count(*) FROM {q(rt)})").fetchone()
+    joined, key, key_rows = con.execute(
+        f"""SELECT coalesce(sum(a.n * b.n), 0), arg_max(a.k, a.n * b.n), coalesce(max(a.n * b.n), 0)
+            FROM {_key_counts(lt, lc)} a JOIN {_key_counts(rt, rc)} b ON a.k = b.k"""
+    ).fetchone()
+    return left_rows, right_rows, int(joined), key, int(key_rows)
 
 
 def _is_unique(con, table: str, col: str) -> bool:
@@ -93,7 +126,7 @@ def _is_unique(con, table: str, col: str) -> bool:
 
 def suggest_joins(con: duckdb.DuckDBPyConnection, tables: dict[str, str]) -> list[JoinSuggestion]:
     """tables maps internal table name -> display name."""
-    cols = {t: [r[0] for r in con.execute(f"DESCRIBE {q(t)}").fetchall()] for t in tables}
+    cols = {t: [r[0] for r in con.execute(f"DESCRIBE {q(t)}").fetchall() if r[0] != ROW_ID] for t in tables}
     words = {t: _table_words(d) for t, d in tables.items()}
     names = list(tables)
     out: list[JoinSuggestion] = []
@@ -103,19 +136,29 @@ def suggest_joins(con: duckdb.DuckDBPyConnection, tables: dict[str, str]) -> lis
                 for rc in cols[rt]:
                     if not _names_match(lc, rc, words[lt], words[rt]):
                         continue
-                    exact = _overlap(con, lt, lc, rt, rc)
-                    loose = _overlap(con, lt, lc, rt, rc, normalized=True)
+                    found, checked = _overlap(con, lt, lc, rt, rc)
+                    loose_found, loose_checked = _overlap(con, lt, lc, rt, rc, normalized=True)
+                    exact = found / checked if checked else 0.0
+                    loose = loose_found / loose_checked if loose_checked else 0.0
+                    # Kept if either way matches, so a leading-zero problem is shown rather than hidden.
                     if max(exact, loose) < MIN_OVERLAP:
                         continue
-                    overlap, note = exact, None
-                    if loose - exact >= LEADING_ZERO_GAP:
-                        # Shown, never fixed silently: the stored values stay as they are.
-                        overlap = loose
-                        note = (f"Some values match only if leading zeros are ignored "
-                                f"({exact:.0%} match exactly, {loose:.0%} without leading zeros).")
                     lu, ru = _is_unique(con, lt, lc), _is_unique(con, rt, rc)
                     rel = {(True, True): "one-to-one", (True, False): "one-to-many",
                            (False, True): "many-to-one", (False, False): "many-to-many"}[(lu, ru)]
-                    out.append(JoinSuggestion(lt, lc, rt, rc, round(overlap, 4), rel, note))
-    out.sort(key=lambda s: (s.note is not None, -s.overlap))
+                    left_rows, right_rows, joined, key, key_rows = join_size(con, lt, lc, rt, rc)
+                    s = JoinSuggestion(lt, lc, rt, rc, round(exact, 4), share_text(found, checked), rel,
+                                       left_rows, right_rows, joined)
+                    if loose - exact >= LEADING_ZERO_GAP:
+                        # A note only: the stored values stay as they are.
+                        s.overlap_without_leading_zeros = round(loose, 4)
+                        s.note = (f"Note: {share_text(loose_found, loose_checked)} would match if leading zeros "
+                                  "were ignored. TraceTale does not change the stored values.")
+                    if rel == "many-to-many":
+                        s.biggest_key, s.biggest_key_rows = key, key_rows
+                        s.warning = (f"Many-to-many: values repeat on both sides, so joined rows repeat. "
+                                     f"Joining gives {joined:,} rows from {left_rows:,} and {right_rows:,} rows. "
+                                     "Totals and counts can come out too high. Combine rows per key first.")
+                    out.append(s)
+    out.sort(key=lambda s: -s.overlap)
     return out

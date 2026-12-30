@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
+from engine.agents.cleaner import explain_findings
 from engine.config import session_dir
 from engine.data.sandbox_output import SandboxOutputError, compare_columns, read_output
 from engine.data.workspace import Workspace, WorkspaceError
@@ -27,6 +28,14 @@ log = logging.getLogger("tracetale.engine")
 # "from __future__ import annotations" makes classes inside create_app() unresolvable.
 class AddFiles(BaseModel):
     paths: list[str]
+
+
+class CleanRequest(BaseModel):
+    findings: list[str]
+
+
+class SavePath(BaseModel):
+    path: str
 
 
 def create_app(
@@ -120,6 +129,47 @@ def create_app(
             return ws.profile(table_id, job.check_cancel).to_dict()
 
         return {"job": jobs.start("profile", work, safe_errors=(WorkspaceError,)).view()}
+
+    # Cleaning: ticked findings -> cleaned copy shown before and after -> Save (new file) or Discard.
+    @app.post("/tables/{table_id}/clean")
+    def clean(table_id: str, body: CleanRequest):
+        findings = body.findings[:200]
+
+        def work(job):
+            job.set_step("Cleaning a copy of the table")
+            return ws.clean(table_id, findings)
+
+        return {"job": jobs.start("clean", work, safe_errors=(WorkspaceError,)).view()}
+
+    @app.post("/tables/{table_id}/clean/discard")
+    def clean_discard(table_id: str):
+        ws.discard_clean(table_id)
+        return {"ok": True}
+
+    @app.post("/tables/{table_id}/clean/save")
+    def clean_save(table_id: str, body: SavePath):
+        # The path comes from the save dialog in Electron's main process, never from the window.
+        return ws.save_clean(table_id, body.path)
+
+    @app.post("/tables/{table_id}/clean/undo")
+    def clean_undo(table_id: str):
+        return ws.undo_clean(table_id)
+
+    @app.post("/tables/{table_id}/explain")
+    def explain(table_id: str):
+        info = ws.tables.get(table_id)
+        profile = ws.profiles.get(table_id)
+        if not info or not profile:
+            raise WorkspaceError("Profile the table first.")
+
+        def work(job):
+            job.set_step("Asking the AI to explain the findings")
+            try:
+                return {"explanations": explain_findings(llm_factory(), profile, info.display_name)}
+            except LLMError as e:
+                raise WorkspaceError(e.message) from e
+
+        return {"job": jobs.start("explain", work, safe_errors=(WorkspaceError,)).view()}
 
     @app.post("/workspace/joins")
     def joins():

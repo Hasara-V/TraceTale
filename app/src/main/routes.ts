@@ -5,6 +5,7 @@ export interface EngineRoute {
   method: 'GET' | 'POST' | 'DELETE'
   path: string // may contain :tableId or :jobId
   timeoutMs: number
+  body?: 'findings' // the only request body the window may send: ticked finding ids
 }
 
 export const ENGINE_ROUTES = {
@@ -16,6 +17,10 @@ export const ENGINE_ROUTES = {
   tableProfile: { method: 'POST', path: '/tables/:tableId/profile', timeoutMs: 10_000 },
   tableRemove: { method: 'DELETE', path: '/tables/:tableId', timeoutMs: 10_000 },
   joins: { method: 'POST', path: '/workspace/joins', timeoutMs: 10_000 },
+  explain: { method: 'POST', path: '/tables/:tableId/explain', timeoutMs: 10_000 },
+  clean: { method: 'POST', path: '/tables/:tableId/clean', timeoutMs: 10_000, body: 'findings' },
+  cleanDiscard: { method: 'POST', path: '/tables/:tableId/clean/discard', timeoutMs: 10_000 },
+  cleanUndo: { method: 'POST', path: '/tables/:tableId/clean/undo', timeoutMs: 30_000 },
   job: { method: 'GET', path: '/jobs/:jobId', timeoutMs: 10_000 },
   jobCancel: { method: 'POST', path: '/jobs/:jobId/cancel', timeoutMs: 10_000 }
 } as const satisfies Record<string, EngineRoute>
@@ -39,6 +44,19 @@ export function resolveRoute(name: unknown, params: unknown = {}): EngineRoute |
     return encodeURIComponent(v)
   })
   return ok ? { ...route, path } : null
+}
+
+const MAX_FINDINGS = 200
+const MAX_FINDING_ID = 1_000
+
+/** Check a request body from the window. Returns the body to send, or null to refuse the request. */
+export function checkBody(route: EngineRoute, body: unknown): unknown {
+  if (!route.body) return body === undefined || body === null ? undefined : null
+  if (!body || typeof body !== 'object' || !Array.isArray((body as { findings?: unknown }).findings)) return null
+  const findings = (body as { findings: unknown[] }).findings
+  if (findings.length > MAX_FINDINGS) return null
+  if (!findings.every((f) => typeof f === 'string' && f.length > 0 && f.length <= MAX_FINDING_ID)) return null
+  return { findings: [...findings] }
 }
 
 export function authHeaders(token: string): Record<string, string> {

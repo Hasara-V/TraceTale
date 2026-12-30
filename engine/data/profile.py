@@ -1,9 +1,15 @@
 """Data profile, calculated entirely by DuckDB queries.
 
-Each check stores the row ids (DuckDB rowid = position in the file) it flags
-in the __flags table, so every count in the profile can be traced back to
-exact rows and cells. Types are inferred for analysis only; stored values are
-never changed.
+Each check stores the rows it flags (by the hidden row number, 1 = first data
+row) in the __flags table, so every count in the profile can be traced back
+to exact rows and cells. Types are inferred for analysis only; stored values
+are never changed.
+
+Findings come in two groups:
+  likely_error    clear problems, such as a value of the wrong type.
+  worth_checking  things that may be fine, such as a repeat customer's ID.
+Where a safe fix exists, the check also stores the proposed new value of each
+flagged cell in __fixes. Nothing is applied here: see cleaner.py.
 """
 
 from __future__ import annotations
@@ -14,7 +20,9 @@ from typing import Any
 
 import duckdb
 
+from engine.data.sources import ROW_ID
 from engine.data.sources import quote_ident as q
+from engine.data.text import share_text
 
 MISSING_TOKENS = ("na", "n/a", "null", "none", "nan", "-", "?", "missing")
 TYPE_SHARE = 0.95  # share of values that must parse for a type to be inferred
@@ -27,18 +35,63 @@ PATTERN_SHARE = 0.9
 PATTERN_MIN_DISTINCT = 20
 PATTERN_SHARE_DIGITS = 0.95  # whole-number columns vary in length more naturally
 CODE_NAME = re.compile(r"(zip|postal|postcode|cep|phone|fax|code|_id$|^id$|number|_no$)", re.IGNORECASE)
+R = q(ROW_ID)
+
+LIKELY_ERROR, WORTH_CHECKING = "likely_error", "worth_checking"
+# Fixed by code, never by the AI. "Likely error" holds only clear problems.
+GROUPS = {
+    "duplicate_rows": LIKELY_ERROR,  # identical in every column
+    "wrong_type": LIKELY_ERROR,
+    "inconsistent_spelling": LIKELY_ERROR,  # differs only by capitals or spaces
+    "placeholder_missing": LIKELY_ERROR,
+    "missing": WORTH_CHECKING,  # an order not delivered yet has no delivery date
+    "outlier": WORTH_CHECKING,  # a real large order
+    "negative": WORTH_CHECKING,  # a refund
+    "near_match": WORTH_CHECKING,  # may be a different, real name
+    "pattern": WORTH_CHECKING,  # unusual code formats can be valid
+    "duplicate_key": WORTH_CHECKING,  # same ID, different values: a repeat customer
+    "dependency": WORTH_CHECKING,  # the same city name in two states
+    "date_order": WORTH_CHECKING,  # a late shipment
+}
+# What the Cleaner does if the user ticks the finding. Kinds not listed have no
+# automatic fix: TraceTale does not invent values.
+FIXES = {
+    "duplicate_rows": "Delete the later copies. The first copy stays.",
+    "wrong_type": "Make these cells empty.",
+    "inconsistent_spelling": "Use the most common way of writing the value.",
+    "placeholder_missing": "Make these cells truly empty.",
+    "near_match": "Change to the common value it looks like.",
+    "dependency": "Use the usual value for the same {related}.",
+}
+
+
+def group_of(kind: str) -> str:
+    if kind not in GROUPS:
+        raise KeyError(f"No group for finding kind {kind!r}")
+    return GROUPS[kind]
+
+
+def finding_id(kind: str, column: str | None) -> str:
+    return f"{kind}:{column or ''}"
 
 
 @dataclass
 class Issue:
-    kind: str  # missing, placeholder_missing, outlier, duplicate_rows, duplicate_key, wrong_type,
-    # inconsistent_spelling, near_match, pattern, negative, dependency, date_order
+    kind: str  # a key of GROUPS
     column: str | None
     count: int
     share: float
     detail: str
     examples: list[Any] = field(default_factory=list)
     related_column: str | None = None
+    id: str = ""
+    group: str = ""
+    fix: str | None = None  # what "Let the Cleaner fix this" would do; None = no automatic fix
+    fix_rows: int = 0  # rows the fix would change or delete
+
+    def __post_init__(self) -> None:
+        self.id = finding_id(self.kind, self.column)
+        self.group = group_of(self.kind)
 
 
 @dataclass
@@ -86,7 +139,12 @@ class Profiler:
         con.execute(
             "CREATE TABLE IF NOT EXISTS __flags (tbl VARCHAR, kind VARCHAR, col VARCHAR, rid BIGINT)"
         )
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS __fixes "
+            "(tbl VARCHAR, kind VARCHAR, col VARCHAR, rid BIGINT, new_value VARCHAR, is_delete BOOLEAN)"
+        )
         con.execute("DELETE FROM __flags WHERE tbl = ?", [table])
+        con.execute("DELETE FROM __fixes WHERE tbl = ?", [table])
 
     # ------------------------------------------------------------ helpers
 
@@ -96,7 +154,7 @@ class Profiler:
     def _flag(self, kind: str, col: str | None, where: str, params: list | None = None) -> int:
         """Store flagged rows and return how many were flagged."""
         self.con.execute(
-            f"INSERT INTO __flags SELECT ?, ?, ?, rowid FROM {self.t} WHERE {where}",
+            f"INSERT INTO __flags SELECT ?, ?, ?, {R} FROM {self.t} WHERE {where}",
             [self.table, kind, col, *(params or [])],
         )
         return self._one(
@@ -106,7 +164,7 @@ class Profiler:
 
     def _examples(self, col: str, kind: str) -> list[Any]:
         rows = self.con.execute(
-            f"SELECT DISTINCT {_text(col)} FROM {self.t} WHERE rowid IN "
+            f"SELECT DISTINCT {_text(col)} FROM {self.t} WHERE {R} IN "
             f"(SELECT rid FROM __flags WHERE tbl=? AND kind=? AND col=?) LIMIT {EXAMPLES}",
             [self.table, kind, col],
         ).fetchall()
@@ -117,6 +175,22 @@ class Profiler:
             self.issues.append(Issue(kind, col, count, round(count / max(self.rows, 1), 6), detail,
                                      examples if examples is not None else (self._examples(col, kind) if col else []),
                                      related))
+
+    def _fix_flagged(self, kind: str, col: str | None, *, delete: bool = False) -> None:
+        """Propose a fix for every flagged cell: make it empty, or (delete=True) delete the row."""
+        self.con.execute(
+            "INSERT INTO __fixes SELECT tbl, kind, col, rid, NULL, ? FROM __flags "
+            "WHERE tbl=? AND kind=? AND col IS NOT DISTINCT FROM ?",
+            [delete, self.table, kind, col],
+        )
+
+    def _fix_values(self, kind: str, col: str, select_rid_new: str) -> None:
+        """Propose new values. select_rid_new returns (rid, new_value); only flagged rows are kept."""
+        self.con.execute(
+            f"INSERT INTO __fixes SELECT ?, ?, ?, s.rid, s.new_value, false FROM ({select_rid_new}) s "
+            "WHERE s.rid IN (SELECT rid FROM __flags WHERE tbl=? AND kind=? AND col=?)",
+            [self.table, kind, col, self.table, kind, col],
+        )
 
     def _fixed_length_digits(self, col: str, present: int) -> bool:
         """Digits that almost always have the same length (5 or more), like phone numbers: a code, not an amount."""
@@ -177,6 +251,7 @@ class Profiler:
         tokens = ", ".join(f"'{t}'" for t in MISSING_TOKENS)
         n_tok = self._flag("placeholder_missing", col, f"lower(trim({_text(col)})) IN ({tokens})")
         self._issue("placeholder_missing", col, n_tok, f"{n_tok:,} cells hold a placeholder such as 'NA' or '-'")
+        self._fix_flagged("placeholder_missing", col)
 
     def check_wrong_type(self, cp: ColumnProfile) -> None:
         col, v = cp.name, f"trim({_text(cp.name)})"
@@ -193,6 +268,7 @@ class Profiler:
             return
         n = self._flag("wrong_type", col, cond)
         self._issue("wrong_type", col, n, f"{n:,} values are not {label}, unlike the rest of the column")
+        self._fix_flagged("wrong_type", col)
 
     def check_numeric(self, cp: ColumnProfile) -> None:
         if cp.inferred_type not in ("integer", "number"):
@@ -243,6 +319,11 @@ class Profiler:
             f"{norm} IN (SELECT k FROM __canon) AND {v} NOT IN (SELECT canon FROM __canon)",
         )
         self._issue("inconsistent_spelling", col, n, f"{n:,} values differ from a more common form only by capitals or spaces")
+        self._fix_values(
+            "inconsistent_spelling", col,
+            f"""SELECT x.rid, c.canon AS new_value
+                FROM (SELECT {R} AS rid, {norm} AS nk FROM {self.t}) x JOIN __canon c ON x.nk = c.k""",
+        )
 
         # Near matches among frequent values (for example "Sao Paulo" vs "Sao Paolo").
         self.con.execute(
@@ -252,13 +333,23 @@ class Profiler:
         )
         self.con.execute(
             f"""CREATE OR REPLACE TEMP TABLE __near AS
-                SELECT b.k AS rare FROM __top a JOIN __top b
+                SELECT b.k AS rare, arg_max(a.k, jaro_winkler_similarity(a.k, b.k)) AS common
+                FROM __top a JOIN __top b
                   ON a.k <> b.k AND a.c >= 10 * b.c
                  AND jaro_winkler_similarity(a.k, b.k) >= {NEAR_MATCH_SIMILARITY}
-                 AND NOT regexp_matches(a.k, '[0-9]') AND NOT regexp_matches(b.k, '[0-9]')"""
+                 AND NOT regexp_matches(a.k, '[0-9]') AND NOT regexp_matches(b.k, '[0-9]')
+                GROUP BY b.k"""
         )
         n = self._flag("near_match", col, f"{norm} IN (SELECT rare FROM __near)")
         self._issue("near_match", col, n, f"{n:,} rare values look like misspellings of a common value")
+        # The fix uses the way the common value is most often written.
+        self._fix_values(
+            "near_match", col,
+            f"""SELECT x.rid, w.raw AS new_value
+                FROM (SELECT {R} AS rid, {norm} AS nk FROM {self.t}) x
+                JOIN __near n ON x.nk = n.rare
+                JOIN (SELECT k, arg_max(raw, c) AS raw FROM __variants GROUP BY k) w ON w.k = n.common""",
+        )
 
     def check_pattern(self, cp: ColumnProfile) -> None:
         # Short category lists (order status, state) are covered by the spelling checks instead.
@@ -279,7 +370,8 @@ class Profiler:
         needed = PATTERN_SHARE_DIGITS if set(top) <= set("9-+") else PATTERN_SHARE
         if c / total >= needed and c < total and len(top) <= 40:
             n = self._flag("pattern", col, f"NOT {miss} AND {shape} <> ?", [top])
-            self._issue("pattern", col, n, f"{n:,} values do not match the usual format '{top}' ({c / total:.0%} of values)")
+            self._issue("pattern", col, n,
+                        f"{n:,} values do not match the usual format '{top}' ({share_text(c, total)} of values)")
             cp.stats["usual_format"] = top
 
     # ------------------------------------------------------------ table level
@@ -288,12 +380,13 @@ class Profiler:
         names = ", ".join(q(c.name) for c in cols)
         self.con.execute(
             f"""CREATE OR REPLACE TEMP TABLE __dup AS
-                SELECT rowid AS rid FROM (
-                  SELECT rowid, row_number() OVER (PARTITION BY {names} ORDER BY rowid) AS n FROM {self.t})
+                SELECT rid FROM (
+                  SELECT {R} AS rid, row_number() OVER (PARTITION BY {names} ORDER BY {R}) AS n FROM {self.t})
                 WHERE n > 1"""
         )
-        n = self._flag("duplicate_rows", None, "rowid IN (SELECT rid FROM __dup)")
-        self._issue("duplicate_rows", None, n, f"{n:,} rows are exact copies of an earlier row", examples=[])
+        n = self._flag("duplicate_rows", None, f"{R} IN (SELECT rid FROM __dup)")
+        self._issue("duplicate_rows", None, n, f"{n:,} rows are identical in every column to an earlier row", examples=[])
+        self._fix_flagged("duplicate_rows", None, delete=True)
         for cp in cols:
             idlike = cp.name.lower() == "id" or cp.name.lower().endswith(("_id", " id")) or (
                 cp.inferred_type in ("code", "text", "integer") and cp.distinct >= 0.98 * (cp.rows - cp.missing) > 0
@@ -302,14 +395,17 @@ class Profiler:
             if not idlike or present == 0 or cp.distinct == present:
                 continue
             col = cp.name
+            # Rows that are complete copies are counted under duplicate_rows instead.
             self.con.execute(
                 f"""CREATE OR REPLACE TEMP TABLE __dupk AS
-                    SELECT rowid AS rid FROM (
-                      SELECT rowid, row_number() OVER (PARTITION BY {q(col)} ORDER BY rowid) AS n
-                      FROM {self.t} WHERE NOT {_missing_expr(col)}) WHERE n > 1"""
+                    SELECT rid FROM (
+                      SELECT {R} AS rid, row_number() OVER (PARTITION BY {q(col)} ORDER BY {R}) AS n
+                      FROM {self.t} WHERE NOT {_missing_expr(col)})
+                    WHERE n > 1 AND rid NOT IN (SELECT rid FROM __dup)"""
             )
-            k = self._flag("duplicate_key", col, "rowid IN (SELECT rid FROM __dupk)")
-            self._issue("duplicate_key", col, k, f"{k:,} repeated values in a column that looks like an ID")
+            k = self._flag("duplicate_key", col, f"{R} IN (SELECT rid FROM __dupk)")
+            self._issue("duplicate_key", col, k,
+                        f"{k:,} rows repeat an ID used by an earlier row, with other values different")
 
     def check_dependencies(self, cols: list[ColumnProfile]) -> None:
         """A column that (almost always) decides another, such as zip code -> city."""
@@ -325,7 +421,8 @@ class Profiler:
                     continue
                 self.check_cancel()
                 A, B = q(a.name), q(b.name)
-                base = f"(SELECT rowid AS rid, {A} AS a, {B} AS b FROM {self.t} WHERE rowid < {FD_MAX_ROWS} AND {A} IS NOT NULL AND {B} IS NOT NULL)"
+                base = (f"(SELECT {R} AS rid, {A} AS a, {B} AS b FROM {self.t} "
+                        f"WHERE {R} <= {FD_MAX_ROWS} AND {A} IS NOT NULL AND {B} IS NOT NULL)")
                 r = self._one(
                     f"""SELECT count(*) FILTER (WHERE nb = 1), count(*) FILTER (WHERE nb > 1)
                         FROM (SELECT a, count(DISTINCT b) AS nb, count(*) AS n FROM {base} GROUP BY a HAVING n >= 2)"""
@@ -338,12 +435,18 @@ class Profiler:
                     f"""CREATE OR REPLACE TEMP TABLE __fd AS
                         WITH g AS (SELECT a, b, count(*) AS c FROM {base} GROUP BY a, b),
                              m AS (SELECT a, arg_max(b, c) AS mode_b FROM g GROUP BY a HAVING count(*) > 1)
-                        SELECT s.rid FROM {base} s JOIN m USING (a) WHERE s.b <> m.mode_b"""
+                        SELECT s.rid, CAST(m.mode_b AS VARCHAR) AS new_value FROM {base} s JOIN m USING (a)
+                        WHERE s.b <> m.mode_b"""
                 )
                 self.con.execute(
                     "INSERT INTO __flags SELECT ?, 'dependency', ?, rid FROM __fd WHERE rid NOT IN "
                     "(SELECT rid FROM __flags WHERE tbl=? AND kind='dependency' AND col=?)",
                     [self.table, b.name, self.table, b.name],
+                )
+                # Every deciding column proposes its usual value. If two disagree, the Cleaner skips the cell.
+                self.con.execute(
+                    "INSERT INTO __fixes SELECT ?, 'dependency', ?, rid, new_value, false FROM __fd",
+                    [self.table, b.name],
                 )
                 if self._one("SELECT count(*) FROM __fd")[0]:
                     deciders.setdefault(b.name, []).append(a.name)
@@ -369,11 +472,22 @@ class Profiler:
                 if ok + bad >= 20 and bad > 0 and ok / (ok + bad) >= 0.95:
                     n = self._flag("date_order", b.name, f"{A} > {B}")
                     self._issue("date_order", b.name, n,
-                                f"{n:,} rows have {b.name} before {a.name}, unlike {ok / (ok + bad):.1%} of rows",
+                                f"{n:,} rows have {b.name} before {a.name}, unlike {share_text(ok, ok + bad)} of rows",
                                 related=a.name)
 
+    def describe_fixes(self) -> None:
+        counts = {
+            (kind, col): n for kind, col, n in self.con.execute(
+                "SELECT kind, col, count(DISTINCT rid) FROM __fixes WHERE tbl=? GROUP BY kind, col", [self.table]
+            ).fetchall()
+        }
+        for i in self.issues:
+            i.fix_rows = counts.get((i.kind, i.column), 0)
+            if i.kind in FIXES and i.fix_rows:
+                i.fix = FIXES[i.kind].format(related=i.related_column or "row")
+
     def run(self) -> TableProfile:
-        described = self.con.execute(f"DESCRIBE {self.t}").fetchall()
+        described = [d for d in self.con.execute(f"DESCRIBE {self.t}").fetchall() if d[0] != ROW_ID]
         cols: list[ColumnProfile] = []
         for name, stored, *_ in described:
             self.check_cancel()
@@ -388,6 +502,7 @@ class Profiler:
         self.check_duplicates(cols)
         self.check_date_order(cols)
         self.check_dependencies(cols)
+        self.describe_fixes()
         return TableProfile(self.table, self.rows, cols, self.issues, self.notes)
 
 
@@ -396,6 +511,6 @@ def profile_table(con: duckdb.DuckDBPyConnection, table: str, check_cancel=lambd
 
 
 def flagged_cells(con: duckdb.DuckDBPyConnection, table: str, kinds: set[str] | None = None) -> set[tuple[int, str]]:
-    """(row id, column) pairs flagged by the last profile of a table. Used by the Raha scorer in Stage 3B."""
+    """(row number, column) pairs flagged by the last profile of a table. Used by the Raha scorer."""
     rows = con.execute("SELECT kind, col, rid FROM __flags WHERE tbl = ? AND col IS NOT NULL", [table]).fetchall()
-    return {(rid, col) for kind, col, rid in rows if kinds is None or kind in kinds}
+    return {(rid, col) for kind, col, rid in rows if kind in GROUPS and (kinds is None or kind in kinds)}
