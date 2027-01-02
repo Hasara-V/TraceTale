@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from engine.agents.cleaner import explain_findings
 from engine.agents.storyteller import MAX_QUESTION, Storyteller, check_question, schema_card
 from engine.config import cache_dir, session_dir
+from engine.data import drivers
 from engine.data.query import QueryError
 from engine.data.sandbox_output import SandboxOutputError, compare_columns, read_output
 from engine.data.workspace import Workspace, WorkspaceError
@@ -55,6 +56,16 @@ class AskRequest(BaseModel):
     question: str
     clarifications: list[Clarification] = []
     remember: bool = False  # keep the meaning of an unclear word for this workspace
+
+
+class DriverRequest(BaseModel):
+    """4E: checked again by the engine against the options it lists (drivers.options)."""
+    table: str
+    measure: dict
+    date: dict
+    split: dict
+    period_a: str
+    period_b: str
 
 
 def create_app(
@@ -263,6 +274,28 @@ def create_app(
     def forget_meaning(family: str):
         """'Change' on a kept meaning: forget it, so the next question asks again."""
         return {"ok": True, "forgotten": ws.meanings.pop(family, None) is not None}
+
+    # 4E: explain a change. Code only, no AI: nothing is sent to Gemini.
+    @app.get("/workspace/drivers/options")
+    def driver_options():
+        return {"options": drivers.options(schema_card(ws))}
+
+    @app.post("/workspace/drivers")
+    def driver_run(body: DriverRequest):
+        request = body.model_dump()
+
+        def work(job):
+            job.set_step("Splitting the change by segment")
+            cur = ws.cursor()
+            job.on_cancel(cur.interrupt)
+            try:
+                return {"ok": True, "result": drivers.run(ws, request, cur)}
+            except drivers.DriverError as e:
+                return {"ok": False, "kind": "error", "message": e.message}
+            except QueryError as e:
+                return {"ok": False, "kind": e.kind, "message": e.message}
+
+        return {"job": jobs.start("drivers", work, safe_errors=(WorkspaceError,)).view()}
 
     @app.get("/workspace/query-tables")
     def query_tables():

@@ -1,0 +1,396 @@
+{
+  "orders_with_a_delivered_date_but_status_not_delivered": 6,
+  "all_match_separate_sql": true,
+  "results": [
+    {
+      "a": "2018-01",
+      "b": "2018-03",
+      "compare": "days",
+      "definition": "The share of orders whose order delivered customer date is after their order estimated delivery date (whole days are compared, so a date on the same day counts as not after), among the orders that have both dates. Orders missing either date are left out of the rate. The month is set by order purchase timestamp.",
+      "rate_a": "5.70%",
+      "rate_b": "18.96%",
+      "change": "+13.26 points",
+      "rate_part": "+13.31 points",
+      "mix_part": "-0.05 points",
+      "sum_of_parts": "+13.26 points",
+      "story": "From Jan 2018 to Mar 2018, the measure went from 5.70% to 18.96%: a change of +13.26 points. Most of the change came from RJ (+2.65 points), SP (+2.51 points) and MG (+2.10 points). Across all segments, +13.31 points came from the segments' own rates changing and -0.05 points from the mix of rows changing.",
+      "top": [
+        {
+          "state": "RJ",
+          "part": "+2.65 points",
+          "rate_part": "+2.61 points",
+          "mix_part": "+0.04 points",
+          "rate_a": "13.06%",
+          "rate_b": "34.49%",
+          "rows_a": 893,
+          "rows_b": 907,
+          "flags": []
+        },
+        {
+          "state": "SP",
+          "part": "+2.51 points",
+          "rate_part": "+2.53 points",
+          "mix_part": "-0.02 points",
+          "rate_a": "3.43%",
+          "rate_b": "9.42%",
+          "rows_a": 3052,
+          "rows_b": 3037,
+          "flags": []
+        },
+        {
+          "state": "MG",
+          "part": "+2.10 points",
+          "rate_part": "+2.10 points",
+          "mix_part": "+0.00 points",
+          "rate_a": "3.07%",
+          "rate_b": "20.44%",
+          "rows_a": 863,
+          "rows_b": 879,
+          "flags": []
+        },
+        {
+          "state": "BA",
+          "part": "+0.83 points",
+          "rate_part": "+0.82 points",
+          "mix_part": "+0.01 points",
+          "rate_a": "6.58%",
+          "rate_b": "31.49%",
+          "rows_a": 239,
+          "rows_b": 249,
+          "flags": []
+        },
+        {
+          "state": "RS",
+          "part": "+0.61 points",
+          "rate_part": "+0.60 points",
+          "mix_part": "+0.01 points",
+          "rate_a": "8.17%",
+          "rate_b": "19.16%",
+          "rows_a": 373,
+          "rows_b": 418,
+          "flags": []
+        }
+      ],
+      "few_rows": [
+        "SE",
+        "TO",
+        "RO",
+        "AM",
+        "AL",
+        "AP",
+        "RR",
+        "AC"
+      ],
+      "notes": [
+        "The share of orders whose order delivered customer date is after their order estimated delivery date (whole days are compared, so a date on the same day counts as not after), among the orders that have both dates. Orders missing either date are left out of the rate. The month is set by order purchase timestamp.",
+        "Each order is counted once, in one customer state.",
+        "Rows the measure cannot use are left out of the rate: 200 orders in Jan 2018 and 208 orders in Mar 2018.",
+        "8 segments have fewer than 30 measured rows in a month and are marked “few rows”: their rates can move a lot by chance. They are still shown and still counted."
+      ],
+      "warnings": [],
+      "separate_sql": {
+        "rate_a": 0.05700947800254633,
+        "rate_b": 0.18963301442239042,
+        "measured_a": 7069,
+        "measured_b": 7003,
+        "orders_a": 7269,
+        "orders_b": 7211,
+        "largest_part_difference": 0.0,
+        "matches": true
+      }
+    },
+    {
+      "a": "2018-01",
+      "b": "2018-03",
+      "compare": "times",
+      "definition": "The share of orders whose order delivered customer date is after their order estimated delivery date (exact times are compared), among the orders that have both dates. Orders missing either date are left out of the rate. The month is set by order purchase timestamp.",
+      "rate_a": "6.56%",
+      "rate_b": "21.36%",
+      "change": "+14.80 points",
+      "rate_part": "+14.85 points",
+      "mix_part": "-0.05 points",
+      "sum_of_parts": "+14.80 points",
+      "story": "From Jan 2018 to Mar 2018, the measure went from 6.56% to 21.36%: a change of +14.80 points. Most of the change came from SP (+3.24 points), RJ (+2.74 points) and MG (+2.35 points). Across all segments, +14.85 points came from the segments' own rates changing and -0.05 points from the mix of rows changing.",
+      "top": [
+        {
+          "state": "SP",
+          "part": "+3.24 points",
+          "rate_part": "+3.26 points",
+          "mix_part": "-0.02 points",
+          "rate_a": "3.97%",
+          "rate_b": "11.68%",
+          "rows_a": 3052,
+          "rows_b": 3037,
+          "flags": []
+        },
+        {
+          "state": "RJ",
+          "part": "+2.74 points",
+          "rate_part": "+2.71 points",
+          "mix_part": "+0.04 points",
+          "rate_a": "14.71%",
+          "rate_b": "36.92%",
+          "rows_a": 893,
+          "rows_b": 907,
+          "flags": []
+        },
+        {
+          "state": "MG",
+          "part": "+2.35 points",
+          "rate_part": "+2.35 points",
+          "mix_part": "+0.00 points",
+          "rate_a": "3.78%",
+          "rate_b": "23.25%",
+          "rows_a": 863,
+          "rows_b": 879,
+          "flags": []
+        },
+        {
+          "state": "BA",
+          "part": "+0.93 points",
+          "rate_part": "+0.92 points",
+          "mix_part": "+0.01 points",
+          "rate_a": "7.46%",
+          "rate_b": "35.32%",
+          "rows_a": 239,
+          "rows_b": 249,
+          "flags": []
+        },
+        {
+          "state": "PR",
+          "part": "+0.64 points",
+          "rate_part": "+0.64 points",
+          "mix_part": "+0.00 points",
+          "rate_a": "2.96%",
+          "rate_b": "15.18%",
+          "rows_a": 378,
+          "rows_b": 377,
+          "flags": []
+        }
+      ],
+      "few_rows": [
+        "SE",
+        "TO",
+        "RO",
+        "AM",
+        "AP",
+        "AL",
+        "RR",
+        "AC"
+      ],
+      "notes": [
+        "The share of orders whose order delivered customer date is after their order estimated delivery date (exact times are compared), among the orders that have both dates. Orders missing either date are left out of the rate. The month is set by order purchase timestamp.",
+        "Each order is counted once, in one customer state.",
+        "Rows the measure cannot use are left out of the rate: 200 orders in Jan 2018 and 208 orders in Mar 2018.",
+        "8 segments have fewer than 30 measured rows in a month and are marked “few rows”: their rates can move a lot by chance. They are still shown and still counted."
+      ],
+      "warnings": [],
+      "separate_sql": {
+        "rate_a": 0.06563870420144292,
+        "rate_b": 0.21362273311437954,
+        "measured_a": 7069,
+        "measured_b": 7003,
+        "orders_a": 7269,
+        "orders_b": 7211,
+        "largest_part_difference": 0.0,
+        "matches": true
+      }
+    },
+    {
+      "a": "2018-02",
+      "b": "2018-03",
+      "compare": "days",
+      "definition": "The share of orders whose order delivered customer date is after their order estimated delivery date (whole days are compared, so a date on the same day counts as not after), among the orders that have both dates. Orders missing either date are left out of the rate. The month is set by order purchase timestamp.",
+      "rate_a": "14.14%",
+      "rate_b": "18.96%",
+      "change": "+4.82 points",
+      "rate_part": "+5.30 points",
+      "mix_part": "-0.47 points",
+      "sum_of_parts": "+4.82 points",
+      "story": "From Feb 2018 to Mar 2018, the measure went from 14.14% to 18.96%: a change of +4.82 points. Most of the change came from MG (+1.45 points), SP (+0.68 points) and ES (+0.57 points). Across all segments, +5.30 points came from the segments' own rates changing and -0.47 points from the mix of rows changing.",
+      "top": [
+        {
+          "state": "MG",
+          "part": "+1.45 points",
+          "rate_part": "+1.45 points",
+          "mix_part": "+0.00 points",
+          "rate_a": "8.47%",
+          "rate_b": "20.44%",
+          "rows_a": 804,
+          "rows_b": 879,
+          "flags": []
+        },
+        {
+          "state": "SP",
+          "part": "+0.68 points",
+          "rate_part": "+0.86 points",
+          "mix_part": "-0.19 points",
+          "rate_a": "7.33%",
+          "rate_b": "9.42%",
+          "rows_a": 2703,
+          "rows_b": 3037,
+          "flags": []
+        },
+        {
+          "state": "ES",
+          "part": "+0.57 points",
+          "rate_part": "+0.61 points",
+          "mix_part": "-0.04 points",
+          "rate_a": "12.08%",
+          "rate_b": "41.35%",
+          "rows_a": 152,
+          "rows_b": 134,
+          "flags": []
+        },
+        {
+          "state": "BA",
+          "part": "+0.42 points",
+          "rate_part": "+0.40 points",
+          "mix_part": "+0.02 points",
+          "rate_a": "19.23%",
+          "rate_b": "31.49%",
+          "rows_a": 214,
+          "rows_b": 249,
+          "flags": []
+        },
+        {
+          "state": "PA",
+          "part": "+0.36 points",
+          "rate_part": "+0.35 points",
+          "mix_part": "+0.01 points",
+          "rate_a": "12.28%",
+          "rate_b": "50.75%",
+          "rows_a": 58,
+          "rows_b": 73,
+          "flags": []
+        }
+      ],
+      "few_rows": [
+        "SE",
+        "TO",
+        "RO",
+        "RN",
+        "AL",
+        "RR",
+        "AM",
+        "AP",
+        "AC"
+      ],
+      "notes": [
+        "The share of orders whose order delivered customer date is after their order estimated delivery date (whole days are compared, so a date on the same day counts as not after), among the orders that have both dates. Orders missing either date are left out of the rate. The month is set by order purchase timestamp.",
+        "Each order is counted once, in one customer state.",
+        "Rows the measure cannot use are left out of the rate: 172 orders in Feb 2018 and 208 orders in Mar 2018.",
+        "9 segments have fewer than 30 measured rows in a month and are marked “few rows”: their rates can move a lot by chance. They are still shown and still counted."
+      ],
+      "warnings": [],
+      "separate_sql": {
+        "rate_a": 0.14139719341061624,
+        "rate_b": 0.18963301442239042,
+        "measured_a": 6556,
+        "measured_b": 7003,
+        "orders_a": 6728,
+        "orders_b": 7211,
+        "largest_part_difference": 0.0,
+        "matches": true
+      }
+    },
+    {
+      "a": "2018-02",
+      "b": "2018-03",
+      "compare": "times",
+      "definition": "The share of orders whose order delivered customer date is after their order estimated delivery date (exact times are compared), among the orders that have both dates. Orders missing either date are left out of the rate. The month is set by order purchase timestamp.",
+      "rate_a": "16.00%",
+      "rate_b": "21.36%",
+      "change": "+5.36 points",
+      "rate_part": "+5.86 points",
+      "mix_part": "-0.50 points",
+      "sum_of_parts": "+5.36 points",
+      "story": "From Feb 2018 to Mar 2018, the measure went from 16.00% to 21.36%: a change of +5.36 points. Most of the change came from MG (+1.53 points), SP (+1.07 points) and ES (+0.55 points). Across all segments, +5.86 points came from the segments' own rates changing and -0.50 points from the mix of rows changing.",
+      "top": [
+        {
+          "state": "MG",
+          "part": "+1.53 points",
+          "rate_part": "+1.53 points",
+          "mix_part": "+0.00 points",
+          "rate_a": "10.62%",
+          "rate_b": "23.25%",
+          "rows_a": 804,
+          "rows_b": 879,
+          "flags": []
+        },
+        {
+          "state": "SP",
+          "part": "+1.07 points",
+          "rate_part": "+1.26 points",
+          "mix_part": "-0.19 points",
+          "rate_a": "8.62%",
+          "rate_b": "11.68%",
+          "rows_a": 2703,
+          "rows_b": 3037,
+          "flags": []
+        },
+        {
+          "state": "ES",
+          "part": "+0.55 points",
+          "rate_part": "+0.59 points",
+          "mix_part": "-0.04 points",
+          "rate_a": "16.11%",
+          "rate_b": "44.36%",
+          "rows_a": 152,
+          "rows_b": 134,
+          "flags": []
+        },
+        {
+          "state": "BA",
+          "part": "+0.46 points",
+          "rate_part": "+0.45 points",
+          "mix_part": "+0.02 points",
+          "rate_a": "21.63%",
+          "rate_b": "35.32%",
+          "rows_a": 214,
+          "rows_b": 249,
+          "flags": []
+        },
+        {
+          "state": "PA",
+          "part": "+0.35 points",
+          "rate_part": "+0.33 points",
+          "mix_part": "+0.01 points",
+          "rate_a": "15.79%",
+          "rate_b": "52.24%",
+          "rows_a": 58,
+          "rows_b": 73,
+          "flags": []
+        }
+      ],
+      "few_rows": [
+        "SE",
+        "TO",
+        "RN",
+        "RO",
+        "RR",
+        "AM",
+        "AL",
+        "AP",
+        "AC"
+      ],
+      "notes": [
+        "The share of orders whose order delivered customer date is after their order estimated delivery date (exact times are compared), among the orders that have both dates. Orders missing either date are left out of the rate. The month is set by order purchase timestamp.",
+        "Each order is counted once, in one customer state.",
+        "Rows the measure cannot use are left out of the rate: 172 orders in Feb 2018 and 208 orders in Mar 2018.",
+        "9 segments have fewer than 30 measured rows in a month and are marked “few rows”: their rates can move a lot by chance. They are still shown and still counted."
+      ],
+      "warnings": [],
+      "separate_sql": {
+        "rate_a": 0.16000610128126908,
+        "rate_b": 0.21362273311437954,
+        "measured_a": 6556,
+        "measured_b": 7003,
+        "orders_a": 6728,
+        "orders_b": 7211,
+        "largest_part_difference": 0.0,
+        "matches": true
+      }
+    }
+  ]
+}

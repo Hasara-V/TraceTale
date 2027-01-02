@@ -167,3 +167,34 @@ describe('sandbox', () => {
     expect(SANDBOX_CSP).not.toMatch(/https?:|wss?:|file:|'unsafe-eval'|'unsafe-inline'|\*/)
   })
 })
+
+describe('driver analysis request body', () => {
+  const route = ENGINE_ROUTES.drivers
+  const good = {
+    table: 'olist_orders_dataset',
+    measure: { kind: 'rate_after', late: 'a', due: 'b', compare: 'days' },
+    date: { table: 'olist_orders_dataset', column: 'order_purchase_timestamp', path: [] },
+    split: {
+      table: 'olist_customers_dataset',
+      column: 'customer_state',
+      path: [{ from_table: 'o', from_column: 'customer_id', to_table: 'c', to_column: 'customer_id', relationship: 'one-to-one' }]
+    },
+    period_a: '2018-01',
+    period_b: '2018-03'
+  }
+  it('passes names through and drops anything extra', () => {
+    const out = checkBody(route, { ...good, extra: 'x' }) as Record<string, unknown>
+    expect(Object.keys(out).sort()).toEqual(['date', 'measure', 'period_a', 'period_b', 'split', 'table'])
+    expect((out.split as { path: unknown[] }).path).toEqual([{ from_table: 'o', from_column: 'customer_id', to_table: 'c', to_column: 'customer_id' }])
+  })
+  it('refuses a bad shape', () => {
+    for (const bad of [
+      { ...good, period_a: '2018-13' },
+      { ...good, measure: { kind: 'drop' } },
+      { ...good, table: '' },
+      { ...good, split: { ...good.split, path: [1, 2, 3] } },
+      { ...good, measure: { kind: 'sum', column: 'x'.repeat(201) } }
+    ])
+      expect(checkBody(route, bad)).toBeNull()
+  })
+})

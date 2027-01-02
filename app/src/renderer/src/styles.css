@@ -1400,3 +1400,61 @@ button:focus-visible,
   text-align: left;
   max-width: 100%;
 }
+
+/* 4E: explain a change. */
+.explain-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+}
+
+.explain-form h3,
+.driver-result h3 {
+  margin: 0 0 4px;
+}
+
+.explain-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 10px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.explain-grid select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.driver-result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  min-width: 0;
+}
+
+.driver-result p {
+  margin: 0;
+}
+
+.driver-check {
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--error-bg);
+}
+
+.driver-check.ok {
+  background: var(--ok-bg);
+}
+
+.driver-table {
+  max-height: 420px;
+}
+
+.driver-table td,
+.driver-table th {
+  white-space: nowrap;
+}

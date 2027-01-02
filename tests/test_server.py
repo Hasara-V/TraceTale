@@ -176,3 +176,14 @@ def test_unclear_words_are_asked_by_code_and_a_kept_meaning_can_be_forgotten(loa
                                    "remember": True}, headers=auth())
     assert c.delete("/workspace/meanings/money", headers=auth()).json() == {"ok": True, "forgotten": True}
     assert c.delete("/workspace/meanings/money", headers=auth()).json() == {"ok": True, "forgotten": False}
+
+
+def test_driver_analysis_routes_list_options_and_refuse_unlisted_requests(loaded):
+    c = loaded[0]
+    opts = c.get("/workspace/drivers/options", headers=auth()).json()["options"]
+    assert [t["name"] for t in opts["tables"]] == ["small"] and opts["min_rows"] == 30
+    bad = {"table": "small", "measure": {"kind": "count"}, "date": {"table": "small", "column": "id", "path": []},
+           "split": {"table": "small", "column": "qty", "path": []}, "period_a": "2018-01", "period_b": "2018-03"}
+    done = wait(c, c.post("/workspace/drivers", json=bad, headers=auth()).json()["job"])
+    assert done["result"] == {"ok": False, "kind": "error", "message": "Pick the date that sets the month from the list."}
+    assert c.post("/workspace/drivers", json={"table": "small"}, headers=auth()).status_code == 422

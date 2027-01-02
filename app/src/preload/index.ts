@@ -22,6 +22,16 @@ export interface AskBody {
   remember?: boolean // keep the meaning of an unclear word for this workspace
 }
 
+/** 4E: one driver analysis. Names must come from the options the engine lists; the engine checks them. */
+export interface DriverBody {
+  table: string
+  measure: { kind: string; column?: string; late?: string; due?: string; compare?: string; value?: string }
+  date: { table: string; column: string; path: unknown[] }
+  split: { table: string; column: string; path: unknown[] }
+  period_a: string
+  period_b: string
+}
+
 export type EngineRequestName =
   | 'health'
   | 'llmTest'
@@ -40,6 +50,8 @@ export type EngineRequestName =
   | 'askRun'
   | 'askContext'
   | 'meaningForget'
+  | 'driverOptions'
+  | 'drivers'
   | 'job'
   | 'jobCancel'
 
@@ -48,7 +60,7 @@ const api = {
   engineRequest: (
     name: EngineRequestName,
     params?: Record<string, string>,
-    body?: { findings: string[] } | { sql: string } | AskBody
+    body?: { findings: string[] } | { sql: string } | AskBody | DriverBody
   ): Promise<unknown> =>
     ipcRenderer.invoke('engine:request', name, params ?? {}, body),
   // Opens a save dialog in the main process. The window never chooses or sees a path before the user does.

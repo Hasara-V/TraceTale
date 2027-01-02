@@ -19,6 +19,7 @@ import {
   waitForJob
 } from './api'
 import { AskView, NoResultYet, QueryChartView, QuerySqlView, QueryTableView } from './ask'
+import { ExplainView } from './explain'
 import { FilePanel, JobList, JoinsView, Overview, PreviewTable, ProfileView, Splitter } from './components'
 
 interface TestResult {
@@ -33,7 +34,7 @@ interface LoadResult {
   errors: string[]
 }
 
-type Tab = 'overview' | 'profile' | 'joins' | 'ask'
+type Tab = 'overview' | 'profile' | 'joins' | 'ask' | 'explain'
 type ResultTab = 'preview' | 'table' | 'chart' | 'sql'
 const RESULT_TABS: [ResultTab, string][] = [
   ['preview', 'Preview'],
@@ -457,9 +458,9 @@ export default function App(): React.JSX.Element {
 
       <main className="panel work" aria-label="Work area">
         <div className="tabs" role="tablist">
-          {(['overview', 'profile', 'joins', 'ask'] as Tab[]).map((t) => (
+          {(['overview', 'profile', 'joins', 'ask', 'explain'] as Tab[]).map((t) => (
             <button key={t} role="tab" aria-selected={tab === t} className={`tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
-              {{ overview: 'Overview', profile: 'Profile', joins: 'Joins', ask: 'Ask' }[t]}
+              {{ overview: 'Overview', profile: 'Profile', joins: 'Joins', ask: 'Ask', explain: 'Explain a change' }[t]}
             </button>
           ))}
           {current && <span className="tab-context muted small">{current.display_name}</span>}
@@ -486,6 +487,8 @@ export default function App(): React.JSX.Element {
             }}
             shown={shownQuery?.id}
           />
+        ) : tab === 'explain' ? (
+          <ExplainView tablesKey={queryTables.map((t) => `${t.name}:${t.version}`).join(',')} />
         ) : !current && tab !== 'joins' ? (
           <div className="view center empty-state">
             <h2>Start by adding data</h2>
