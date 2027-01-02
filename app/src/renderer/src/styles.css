@@ -1350,6 +1350,20 @@ button:focus-visible,
   outline: 2px solid var(--brand-2);
 }
 
+.summary-notes h5 {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.summary-notes ul {
+  margin: 2px 0;
+  padding-left: 18px;
+}
+
+.summary-notes p {
+  margin: 0;
+}
+
 .trace {
   border: 1px solid var(--border);
   border-radius: 4px;

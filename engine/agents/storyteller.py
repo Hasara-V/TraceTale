@@ -47,8 +47,8 @@ from engine.agents.cleaner import CAUSAL, _parse, unverified_numbers
 from engine.agents.meanings import question_for, unclear_words
 from engine.data.periods import ID_NAME, NUMERIC
 from engine.data.profile import CODE_NAME, Profiler
-from engine.data.query import (SCHEMA, QueryError, QueryRecord, check_sql, checked_rows, dry_run, join_losses,
-                               view_schema)
+from engine.data.query import (SCHEMA, QueryError, QueryRecord, bare_condition, check_sql, checked_rows, dry_run,
+                               join_losses, missing_groups, view_schema)
 from engine.data.sources import quote_ident as q
 from engine.llm import LLM, KeyedCache, LLMError
 
@@ -211,6 +211,7 @@ class LeftOut:
     kind: str = "condition"  # condition (in the SQL), declared (only in the plan), join (no match), having
     joined_with: list[str] = field(default_factory=list)  # other tables in the join the rows were counted in
     count_sql: str | None = None  # the query TraceTale used to count, shown when a count is clicked
+    harmless: bool = False  # join rows that cannot change the answer: shown as a note, no approval needed
 
 
 @dataclass
@@ -244,6 +245,7 @@ class AskRecord:
     approved: bool = False
     query: QueryRecord | None = None
     summary: dict | None = None  # agents/summary.py
+    groups: dict | None = None  # whole groups a join or condition removes (query.missing_groups)
     error: str | None = None
     created: str = ""
 
@@ -664,11 +666,15 @@ class Storyteller:
                 rec.left_out.append(LeftOut(
                     f"Rows of {loss['side']} with no match in {loss['other']} drop out of the inner join.",
                     loss["on"], loss["side"], loss["lost"], loss["total"], kind="join",
-                    joined_with=[loss["other"]], count_sql=loss.get("sql")))
+                    joined_with=[loss["other"]], count_sql=loss.get("sql"), harmless=bool(loss.get("harmless"))))
+            asked = {bare_condition(f["condition"]) for f in rec.filters}
+            rec.groups = missing_groups(cur, tree, view_schema(cur, used), lambda c: bare_condition(c) in asked)
         except QueryError:
             pass
-        # Approval is needed when rows really are left out, or when TraceTale could not count them.
-        rec.needs_approval = any(not lo.explained or lo.rows_left_out != 0 for lo in rec.left_out)
+        # Approval is needed when rows really are left out, or when TraceTale could not count them. Join rows
+        # that cannot change the answer (orders with no items, for a sum of item prices) are only a note.
+        rec.needs_approval = any((not lo.explained or lo.rows_left_out != 0) and not lo.harmless
+                                 for lo in rec.left_out)
 
     @staticmethod
     def _count_in_query(cur, names, root: exp.Expression, sel: exp.Select, cond: exp.Expression,

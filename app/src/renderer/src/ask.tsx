@@ -117,7 +117,8 @@ function LeftOutRow({ lo }: { lo: LeftOut }): React.JSX.Element {
         ? 'This condition drops whole groups; TraceTale could not count them.'
         : 'TraceTale could not count these rows.'
       : lo.kind === 'join'
-        ? `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} in ${lo.table} find no match in ${lo.joined_with.join(', ')} and drop out (counted by TraceTale, before the filters).`
+        ? `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} in ${lo.table} find no match in ${lo.joined_with.join(', ')} and drop out (counted by TraceTale, before the filters).` +
+          (lo.harmless ? ' They cannot change the answer, because it only uses values from the other side, so no approval is needed.' : '')
         : `${plural(lo.rows_left_out, 'row')} of ${fmt(lo.rows_total)} ${lo.after_filters ? 'rows kept by the filters' : 'rows'} in ${where} left out (counted by TraceTale).`
   return (
     <li className={lo.explained ? '' : 'unexplained'}>
@@ -210,10 +211,12 @@ function TraceBox({ t, text }: { t: Trace; text: string }): React.JSX.Element {
   )
 }
 
-/** 4D: the summary, with every number filled in by code and clickable. */
+/** 4D: the summary, with every number filled in by code and clickable, and the notes TraceTale writes under it. */
 function SummaryView({ s }: { s: Summary }): React.JSX.Element {
-  const [open, setOpen] = useState<number | null>(null)
-  const shown = open === null ? undefined : s.segments[open]
+  // A clicked value is "s3" (segment 3) or "n1" (note 1).
+  const [open, setOpen] = useState<string | null>(null)
+  const shown = open?.startsWith('s') ? s.segments[Number(open.slice(1))] : open?.startsWith('n') ? s.notes[Number(open.slice(1))] : undefined
+  const toggle = (id: string): void => setOpen(open === id ? null : id)
   const caught = [...s.problems, ...s.rewrite_problems]
   return (
     <div className={`summary ${s.by}`} data-testid="summary" data-by={s.by}>
@@ -224,9 +227,9 @@ function SummaryView({ s }: { s: Summary }): React.JSX.Element {
             <button
               key={i}
               type="button"
-              className={`traced ${seg.note ? 'note' : 'value'} ${open === i ? 'open' : ''}`}
+              className={`traced value ${open === `s${i}` ? 'open' : ''}`}
               title="Show where this comes from"
-              onClick={() => setOpen(open === i ? null : i)}
+              onClick={() => toggle(`s${i}`)}
             >
               {seg.text}
             </button>
@@ -238,6 +241,21 @@ function SummaryView({ s }: { s: Summary }): React.JSX.Element {
       <p className={`small summary-label ${s.by === 'code' ? 'warn-text' : 'muted'}`} data-testid="summary-label">
         {s.label} Click a number to see where it comes from.
       </p>
+      {s.notes.length > 0 && (
+        <div className="summary-notes" data-testid="summary-notes">
+          <h5>Notes</h5>
+          <ul className="small">
+            {s.notes.map((n, i) => (
+              <li key={n.key + i} data-note={n.key}>
+                <button type="button" className={`traced note ${open === `n${i}` ? 'open' : ''}`} title="Show how TraceTale counted this" onClick={() => toggle(`n${i}`)}>
+                  {n.text}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="small muted">Written by TraceTale from its own counts, not by the AI.</p>
+        </div>
+      )}
       {shown?.trace && <TraceBox t={shown.trace} text={shown.text} />}
       {caught.length > 0 && (
         <details className="small">

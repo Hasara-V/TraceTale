@@ -13,6 +13,24 @@ def verb(n: int, one: str, many: str) -> str:
     return one if n == 1 else many
 
 
+def words(name: str) -> str:
+    """A column or table name as plain words: order_purchase_timestamp -> order purchase timestamp."""
+    return " ".join(w for w in name.replace("-", "_").split("_") if w)
+
+
+def table_words(name: str, all_names: list[str] | None = None) -> str:
+    """A table name as plain words, without a prefix most tables share or a "dataset" ending:
+    olist_order_items_dataset -> order items."""
+    parts = [w for w in name.lower().split("_") if w]
+    names = list(all_names or [])
+    sharing = sum(1 for n in names if n.lower().split("_")[0] == parts[0]) if parts else 0
+    if len(parts) > 1 and sharing >= 2 and sharing * 2 > len(names):
+        parts = parts[1:]
+    while len(parts) > 1 and parts[-1] in ("dataset", "data", "table", "csv"):
+        parts = parts[:-1]
+    return " ".join(parts)
+
+
 def share_text(part: int, total: int, digits: int = 1) -> str:
     """part/total as a percentage that never hides exceptions.
 

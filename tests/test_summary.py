@@ -6,7 +6,7 @@ import pytest
 
 from engine.agents.storyteller import Storyteller
 from engine.agents.summary import PROMPT as SUMMARY_PROMPT
-from engine.agents.summary import SUMMARY_ROWS, build_facts, check, payload
+from engine.agents.summary import SUMMARY_ROWS, build_facts, check, notes_for, payload
 from engine.llm import FakeLLM, KeyedCache, LLMError
 from evals import summary_cases
 
@@ -21,14 +21,15 @@ def test_every_planted_wrong_summary_is_blocked(planted):
     assert len(planted["wrong"]) >= 20 and not missed
     types = {w["type"] for w in planted["wrong"]}
     assert types >= {"typed number", "number word", "wrong label", "wrong direction", "wrong ranking", "cause",
-                     "all without proof"}
+                     "all without proof", "note in summary", "repeated figure", "column name", "too long",
+                     "no answer first"}
 
 
 def test_correct_planted_summaries_pass(planted):
     blocked = [c["summary"] for c in planted["correct"] if c["problems"]]
     assert len(planted["correct"]) >= 10
     # Known: this case cites a total the month result does not have (its orders column is not a sum or count).
-    assert blocked == ["In total there were {TOTAL} orders in these months. {note.incomplete}"]
+    assert blocked == ["In total there were {TOTAL} orders in these months."]
 
 
 class Fake(FakeLLM):
@@ -97,7 +98,8 @@ def test_a_failed_check_gets_one_rewrite_then_a_labelled_plain_summary(ws, tmp_p
     rec, _ = ask(ws, tmp_path / "b", [bad, bad])
     s = rec.summary
     assert s["by"] == "code" and s["label"].startswith("Plain summary written by TraceTale")
-    assert "did not pass the checks" in s["label"] and s["text"] == "The highest revenue is SP with 500.50."
+    assert "did not pass the checks" in s["label"]
+    assert s["text"] == "SP has the highest revenue: 500.50. PR has the lowest: 80.10."
 
 
 def test_if_gemini_fails_the_table_and_a_plain_summary_are_still_shown(ws, tmp_path):
@@ -106,18 +108,40 @@ def test_if_gemini_fails_the_table_and_a_plain_summary_are_still_shown(ws, tmp_p
     assert rec.summary["by"] == "code" and "Free limit reached" in rec.summary["label"]
 
 
-def test_the_summary_must_mention_meanings_left_out_rows_incomplete_months_and_join_warnings(ws, tmp_path):
-    rec, _ = ask(ws, tmp_path, [json.dumps({"summary": ""})] * 2,
-                 sql="SELECT month, orders FROM monthly ORDER BY month", question="Orders for each month")
-    facts = build_facts(rec)
-    assert "note.incomplete" in facts["notes"] and "Jun 2018 may be incomplete" in facts["notes"]["note.incomplete"]
-    assert check("Orders were highest in {r5.month}.", facts, rec) == ["The summary must include {note.incomplete}."]
-    rec.meanings = [{"family": "money", "word": "sales", "question": "q", "answer": "Item prices without freight"}]
+def test_notes_are_written_by_code_in_a_list_never_by_the_ai(ws, tmp_path):
+    rec, _ = ask(ws, tmp_path, [json.dumps({"summary": "Orders were highest in {r5.month} at {r5.orders}. "
+                                                       "{note.incomplete}"})] * 2,
+                 sql="SELECT month, sum(orders) AS orders FROM monthly GROUP BY 1 ORDER BY 1",
+                 question="Orders for each month")
+    s = rec.summary
+    # The AI's note reference is blocked twice, so code writes the summary; the note is in the list, once.
+    assert s["by"] == "code" and any("do not write notes" in p for p in s["problems"])
+    assert [n["key"] for n in s["notes"]] == ["incomplete"]
+    assert "Jun 2018 may be incomplete" in s["notes"][0]["text"] and "Jun 2018" not in s["text"]
+    assert s["notes"][0]["trace"]["written_by"] == "TraceTale"
+    rec.meanings = [{"family": "money", "word": "sales", "question": "q",
+                     "answer": "Revenue from item prices, without freight (sum of items.price)"}]
     rec.warnings = ["Many-to-many join: a.x = b.x repeats values on both sides, so rows repeat. More text."]
+    rec.query.warnings = list(rec.warnings)  # the same warning twice is one note
+    notes = notes_for(rec)
+    assert [n["text"] for n in notes if n["key"] == "meaning"] == ["“sales” means: revenue from item prices, "
+                                                                   "without freight."]
+    assert [n["text"] for n in notes if n["key"] == "join"] == ["Warning: Many-to-many join: a.x = b.x repeats "
+                                                                "values on both sides, so rows repeat."]
+
+
+def test_the_summary_is_short_plain_and_never_repeats_a_figure(ws, tmp_path):
+    rec, _ = ask(ws, tmp_path, [json.dumps({"summary": ""})] * 2,
+                 sql="SELECT month, orders AS order_count FROM monthly ORDER BY month", question="Orders for each month")
     facts = build_facts(rec)
-    assert facts["notes"]["note.meaning"] == "“sales” is taken to mean: Item prices without freight."
-    assert facts["notes"]["note.join"] == "Warning: Many-to-many join: a.x = b.x repeats values on both sides, " \
-                                          "so rows repeat."
+    low = next(d["ref"] for d in facts["derived"].values() if d["kind"] == "lowest")
+    # Found by the 4D real run (D6): "{d2} occurred in Oct 2018 at {r10.order_count}" gave 4 twice.
+    problems = check(f"Orders were lowest in {{r6.month}}, {{{low}}} at {{r6.order_count}}.", facts, rec)
+    assert any("given twice" in p for p in problems)
+    assert any("column name" in p for p in check("The order_count peaked in {r5.month} at {r5.order_count}.",
+                                                  facts, rec))
+    assert check("Orders peaked in {r5.month} at {r5.order_count}.", facts, rec) == []
+    assert payload(rec, facts)["columns"][1] == {"name": "order_count", "kind": "number", "readable": "order count"}
 
 
 def test_only_a_small_summary_table_is_sent_never_ids_or_long_text(ws, tmp_path):
@@ -151,8 +175,34 @@ def test_a_top_n_result_has_no_lowest_and_no_total(ws, tmp_path):
     assert "holds only the first 3 rows of a ranking" in problem
 
 
-def test_a_note_followed_by_a_full_stop_does_not_read_twice(ws, tmp_path):
-    rec, _ = ask(ws, tmp_path, [json.dumps({"summary": "Orders peaked in {r5.month}. Note: {note.incomplete}."})],
-                 sql="SELECT month, sum(orders) AS orders FROM monthly GROUP BY 1 ORDER BY 1",
-                 question="Orders for each month")
-    assert rec.summary["by"] == "ai" and not rec.summary["text"].endswith("..")
+def test_what_the_question_asked_for_is_a_reference_filled_by_code(ws, tmp_path):
+    sql = "SELECT sum(revenue) AS revenue FROM states WHERE state = 'PR'"
+    reply = json.dumps({"status": "plan", "plan": {
+        "measure": {"name": "revenue", "definition": "Sum of revenue."},
+        "filters": [{"description": "State PR", "condition": "state = 'PR'"}], "excluded_rows": [],
+        "assumptions": [], "sql": sql, "chart": "none"}})
+    # Found by the 4D real run (D1): "sellers based in the specified state" instead of PR.
+    vague = json.dumps({"summary": "Revenue for the specified state is {r1.revenue}."})
+    good = json.dumps({"summary": "Revenue for {q1} is {r1.revenue}."})
+    rec = Storyteller(ws, Fake([reply], [vague, good]), KeyedCache(tmp_path / "c")).ask("What is the sum for PR?")
+    s = rec.summary
+    assert any("specified" in p for p in s["problems"]) and any("{q1} (PR)" in p for p in s["problems"])
+    assert (s["by"], s["text"]) == ("ai_rewrite", "Revenue for PR is 80.10.")
+    seg = next(x for x in s["segments"] if x.get("ref") == "q1")
+    assert "state = 'PR'" in seg["trace"]["says"]
+
+
+@pytest.mark.parametrize("condition, question, shown", [
+    ("ordered >= '2018-01-01'", "Orders in 2018", "2018"),
+    ("ordered < '2019-01-01'", "Orders in 2018", "2018"),
+    ("ordered >= '2018-03-01'", "Orders in March 2018", "March 2018"),
+    ("ordered < '2018-04-01'", "Orders in March 2018", "March 2018"),
+    ("DATE_PART('year', ordered) = 2017", "How many orders in 2017?", "2017"),
+    ("status = 'canceled'", "How many orders were canceled?", "canceled"),
+])
+def test_asked_values_are_named_as_the_question_names_them(condition, question, shown):
+    from types import SimpleNamespace
+
+    from engine.agents.summary import asked_values
+    rec = SimpleNamespace(question=question, filters=[{"condition": condition, "description": ""}])
+    assert [a["display"] for a in asked_values(rec).values()] == [shown]

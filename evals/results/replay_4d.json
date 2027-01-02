@@ -1,0 +1,140 @@
+{
+  "model": "fake-replay (no real calls)",
+  "results": [
+    {
+      "id": "D1",
+      "question": "How many sellers are based in the state of PR?",
+      "sql": "SELECT count(seller_id) AS seller_count FROM olist_sellers_dataset WHERE seller_state = 'PR'",
+      "needs_approval": false,
+      "approved_by_script": false,
+      "result": [
+        [
+          349
+        ]
+      ],
+      "saved_4d_text": "The total count of sellers based in the specified state is 349.",
+      "checks_on_saved_real_text": [
+        "“specified”: name what the question asked for with its reference instead.",
+        "Name what the question asked for: {q1} (PR)."
+      ],
+      "checks_on_fake_rewrite": [],
+      "shown_summary": "There are 349 sellers based in PR.",
+      "shown_summary_source": "FAKE rewrite written by hand for this replay (not Gemini)",
+      "notes": []
+    },
+    {
+      "id": "D6",
+      "question": "How many orders were placed in each month of 2018?",
+      "sql": "SELECT date_trunc('month', order_purchase_timestamp) AS order_month, count(order_id) AS order_count FROM olist_orders_dataset WHERE order_purchase_timestamp IS NOT NULL AND order_purchase_timestamp >= TIMESTAMP '2018-01-01 00:00:00' AND order_purchase_timestamp < TIMESTAMP '2019-01-01 00:00:00' GROUP BY 1 ORDER BY 1",
+      "needs_approval": false,
+      "approved_by_script": false,
+      "result": [
+        [
+          "2018-01-01 00:00:00",
+          7269
+        ],
+        [
+          "2018-02-01 00:00:00",
+          6728
+        ],
+        [
+          "2018-03-01 00:00:00",
+          7211
+        ],
+        [
+          "2018-04-01 00:00:00",
+          6939
+        ],
+        [
+          "2018-05-01 00:00:00",
+          6873
+        ],
+        [
+          "2018-06-01 00:00:00",
+          6167
+        ],
+        [
+          "2018-07-01 00:00:00",
+          6292
+        ],
+        [
+          "2018-08-01 00:00:00",
+          6512
+        ],
+        [
+          "2018-09-01 00:00:00",
+          16
+        ],
+        [
+          "2018-10-01 00:00:00",
+          4
+        ]
+      ],
+      "saved_4d_text": "In Jan 2018, order_count reached 7,269 with Apr 2018 at 6,939, while 4 occurred in Oct 2018 at 4. The total order_count reached 54,011. Note: Sep 2018 and Oct 2018 may be incomplete: each is less than half of the next month inward. The data may not cover the whole month, so a drop there may not be real.",
+      "checks_on_saved_real_text": [
+        "{note.incomplete}: do not write notes. TraceTale shows them in a list under the summary.",
+        "The same figure (4) is given twice: {d2} and {r10.order_count}. Give it once.",
+        "“order_count” is a column name. Use plain words, such as “order count”.",
+        "“Note:” reads as a note. TraceTale shows notes in a list under the summary.",
+        "Name what the question asked for: {q1} (2018)."
+      ],
+      "checks_on_fake_rewrite": [],
+      "shown_summary": "Orders in 2018 were highest in Jan 2018, at 7,269.",
+      "shown_summary_source": "FAKE rewrite written by hand for this replay (not Gemini)",
+      "notes": [
+        "Sep 2018 and Oct 2018 may be incomplete: each is less than half of the next month inward. The data may not cover the whole month, so a drop there may not be real."
+      ]
+    },
+    {
+      "id": "D8",
+      "question": "What was the total revenue in 2018?",
+      "sql": "SELECT sum(i.price) AS total_revenue FROM olist_order_items_dataset i JOIN olist_orders_dataset o ON i.order_id = o.order_id WHERE date_part('year', o.order_purchase_timestamp) = 2018 AND o.order_purchase_timestamp IS NOT NULL",
+      "needs_approval": false,
+      "approved_by_script": false,
+      "result": [
+        [
+          7386050.800004308
+        ]
+      ],
+      "saved_4d_text": "The total revenue was 7,386,050.80. Note that “revenue” is taken to mean: Revenue from item prices, without freight (sum of olist_order_items_dataset.price).. Furthermore, The answer leaves out rows: Orders purchased in the year 2018: 51,234 rows of 112,650 in olist_order_items_dataset; Rows of olist_orders_dataset with no match in olist_order_items_dataset drop out of the inner join: 775 rows of 99,441 in olist_orders_dataset..",
+      "checks_on_saved_real_text": [
+        "{note.meaning}: do not write notes. TraceTale shows them in a list under the summary.",
+        "{note.left_out}: do not write notes. TraceTale shows them in a list under the summary.",
+        "“Note that” reads as a note. TraceTale shows notes in a list under the summary.",
+        "Name what the question asked for: {q1} (2018)."
+      ],
+      "checks_on_fake_rewrite": [],
+      "shown_summary": "Total revenue in 2018 was 7,386,050.80.",
+      "shown_summary_source": "FAKE rewrite written by hand for this replay (not Gemini)",
+      "notes": [
+        "“revenue” means: revenue from item prices, without freight.",
+        "775 of 99,441 orders have no matching order items, so they are not in the joined rows. This cannot change the answer: it only uses values from order items."
+      ]
+    },
+    {
+      "id": "D9",
+      "question": "Which seller state performs best?",
+      "sql": "SELECT t1.seller_state AS seller_state, count(t0.order_item_id) AS items_sold FROM olist_order_items_dataset AS t0 INNER JOIN olist_sellers_dataset AS t1 ON t0.seller_id = t1.seller_id GROUP BY t1.seller_state ORDER BY items_sold DESC LIMIT 1",
+      "needs_approval": false,
+      "approved_by_script": false,
+      "result": [
+        [
+          "SP",
+          80342
+        ]
+      ],
+      "saved_4d_text": "Based on the definition that performs is taken to mean: By number of items sold (count of rows in olist_order_items_dataset) “performs” is taken to mean: By number of items sold (count of rows in olist_order_items_dataset)., the top performing seller state is SP with a total of 80,342 items sold.",
+      "checks_on_saved_real_text": [
+        "{note.meaning}: do not write notes. TraceTale shows them in a list under the summary.",
+        "“olist_order_items_dataset” is a column name. Use plain words, such as “olist order items dataset”.",
+        "“taken to mean” reads as a note. TraceTale shows notes in a list under the summary."
+      ],
+      "checks_on_fake_rewrite": [],
+      "shown_summary": "SP performs best, with 80,342 items sold.",
+      "shown_summary_source": "FAKE rewrite written by hand for this replay (not Gemini)",
+      "notes": [
+        "“performs” means: by number of items sold."
+      ]
+    }
+  ]
+}

@@ -232,10 +232,11 @@ def test_unclear_business_words_are_asked_by_code_before_any_ai_call(ws, tmp_pat
     assert answered.status == "plan" and answered.query.rows == [[3897]]
     assert answered.query.column_kinds == ["money"]
     assert "Revenue from item prices, without freight" in llm.plan_prompts[0]
-    # Kept for the workspace: the next question with a money word uses it, and its summary says so.
+    # Kept for the workspace: the next question with a money word uses it, and its notes say so.
     again = t.ask("Show total revenue")
     assert again.status == "plan" and again.meanings[0]["saved"] and again.meanings[0]["word"] == "revenue"
-    assert "is taken to mean: Revenue from item prices, without freight" in again.summary["text"]
+    assert {"key": "meaning", "text": "“revenue” means: revenue from item prices, without freight."}.items() <=         again.summary["notes"][0].items()
+    assert "means" not in again.summary["text"]
     ws.meanings.clear()  # "Change": forget it, and the question is asked again
     assert t.ask("Show total revenue").status == "clarify"
 
@@ -336,3 +337,74 @@ def test_a_year_in_date_part_counts_as_the_questions_own_filter(ws, tmp_path):
     rec = t.ask("How many orders were placed in 2018?")
     assert [f["condition"] for f in rec.filters] == ["DATE_PART('year', ordered) = 2018"] and not rec.left_out
     assert not rec.needs_approval and rec.query.rows == [[120]]
+
+
+@pytest.fixture
+def shop(tmp_path):
+    """Orders in Jan-Apr 2018; the two April orders have no items, and March items have no price."""
+    w = Workspace(tmp_path / "sessions")
+    orders = [["order_id", "status", "ordered"]]
+    orders += [[f"o{m}{k}", "delivered", f"2018-0{m}-{10 + k}"] for m in (1, 2, 3) for k in range(10)]
+    orders += [["o40", "canceled", "2018-04-02"], ["o41", "canceled", "2018-04-03"]]
+    items = [["order_id", "price"]] + [[f"o{m}{k}", "" if m == 3 else str(10 + k)] for m in (1, 2, 3) for k in range(10)]
+    for name, rows in [("orders", orders), ("items", items)]:
+        [t] = w.add_file(str(write_csv(tmp_path / f"{name}.csv", rows)))
+        w.profile(t.id)
+    yield w
+    w.close()
+
+
+MONTH_REVENUE = ("SELECT date_trunc('month', o.ordered) AS month, sum(i.price) AS revenue FROM items i "
+                 "JOIN orders o ON i.order_id = o.order_id {where}GROUP BY 1 ORDER BY 1")
+
+
+def test_join_rows_that_cannot_change_the_answer_are_a_note_not_an_approval(shop, tmp_path):
+    # Orders with no items add nothing to a sum of item prices.
+    t, _ = teller(shop, tmp_path, [plan("SELECT sum(i.price) AS revenue FROM items i JOIN orders o "
+                                        "ON i.order_id = o.order_id")])
+    rec = t.ask("What is the sum of item prices?")
+    [lo] = rec.left_out
+    assert (lo.kind, lo.table, lo.rows_left_out, lo.rows_total, lo.harmless) == ("join", "orders", 2, 32, True)
+    assert not rec.needs_approval and rec.query is not None
+    [note] = [n for n in rec.summary["notes"] if n["key"] == "join_rows"]
+    assert note["text"] == ("2 of 32 orders have no matching items, so they are not in the joined rows. This cannot "
+                            "change the answer: it only uses values from items.")
+    # Counting orders across the same join: the 2 orders are missing from the count, so it still needs approval.
+    t2, _ = teller(shop, tmp_path / "b", [plan("SELECT count(DISTINCT o.order_id) AS orders FROM items i JOIN orders o "
+                                               "ON i.order_id = o.order_id")])
+    rec2 = t2.ask("How many orders are there?")
+    assert rec2.needs_approval and not rec2.left_out[0].harmless and rec2.query is None
+    # count(*) cannot say which side it counts: not sure, so it asks.
+    t3, _ = teller(shop, tmp_path / "c", [plan("SELECT count(*) AS n FROM items i JOIN orders o "
+                                               "ON i.order_id = o.order_id")])
+    assert t3.ask("How many joined rows are there?").needs_approval
+
+
+def test_a_whole_month_that_a_join_removes_is_named_in_a_note(shop, tmp_path):
+    t, _ = teller(shop, tmp_path, [plan(MONTH_REVENUE.format(where=""))])
+    rec = t.ask("Show the sum of item prices for each month")
+    assert rec.groups["missing"] == [{"label": "Apr 2018", "rows": 2, "reason": "join"}]
+    assert [r[0][:7] for r in rec.query.rows] == ["2018-01", "2018-02", "2018-03"]  # April is not in the result
+    [note] = [n for n in rec.summary["notes"] if n["key"] == "missing_groups"]
+    assert note["text"] == "Apr 2018 (2 orders) is not in the result: none of its orders have matching items."
+    assert note["trace"]["count_sql"]  # the check query is shown when the note is clicked
+
+
+def test_a_whole_month_that_a_condition_removes_is_named_and_needs_approval(shop, tmp_path):
+    sql = MONTH_REVENUE.format(where="WHERE i.price IS NOT NULL ")
+    t, _ = teller(shop, tmp_path, [plan(sql, excluded=[("Items with no price", "items", "price IS NOT NULL")])])
+    rec = t.ask("Show the sum of item prices for each month")
+    assert rec.needs_approval
+    reasons = {m["label"]: m["reason"] for m in rec.groups["missing"]}
+    assert reasons == {"Mar 2018": "condition", "Apr 2018": "join"}
+    t.run(rec)
+    texts = [n["text"] for n in rec.summary["notes"] if n["key"] == "missing_groups"]
+    assert "Mar 2018 (10 orders) is not in the result: the conditions that leave rows out remove all of its rows." \
+        in texts
+
+
+def test_no_group_check_when_nothing_can_remove_a_whole_group(shop, tmp_path):
+    t, _ = teller(shop, tmp_path, [plan("SELECT date_trunc('month', ordered) AS month, count(*) AS orders "
+                                        "FROM orders GROUP BY 1 ORDER BY 1")])
+    rec = t.ask("How many orders were placed each month?")
+    assert rec.groups is None and not [n for n in rec.summary["notes"] if n["key"] == "missing_groups"]

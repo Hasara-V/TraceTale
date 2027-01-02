@@ -163,6 +163,7 @@ export interface LeftOut {
   kind: 'condition' | 'declared' | 'join' | 'having'
   joined_with: string[]
   count_sql: string | null
+  harmless: boolean // join rows that cannot change the answer: a note, no approval needed
 }
 
 export interface Meaning {
@@ -194,10 +195,18 @@ export interface SummarySegment {
   trace?: Trace
 }
 
+/** A note under the summary, written by TraceTale (never by the AI). */
+export interface SummaryNote {
+  key: 'meaning' | 'left_out' | 'join_rows' | 'missing_groups' | 'incomplete' | 'gaps' | 'join' | 'cut'
+  text: string
+  trace: Trace
+}
+
 export interface Summary {
   by: 'ai' | 'ai_rewrite' | 'code'
   label: string
   segments: SummarySegment[]
+  notes: SummaryNote[]
   text: string
   problems: string[]
   rewrite_problems: string[]
@@ -236,6 +245,7 @@ export interface AskRecord {
   approved: boolean
   query: QueryRecord | null
   summary: Summary | null
+  groups: { checked: boolean; missing?: { label: string; rows: number; reason: string }[]; why?: string } | null
   error: string | null
   created: string
 }

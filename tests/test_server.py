@@ -156,10 +156,11 @@ def test_ask_shows_a_plan_waits_for_approval_then_runs(loaded, tmp_path, monkeyp
     ask = done["result"]["ask"]
     assert ask["needs_approval"] and ask["query"] is None
     assert (ask["left_out"][0]["rows_left_out"], ask["left_out"][0]["rows_total"]) == (1, 41)
-    replies[:] = [json.dumps({"summary": "There are {r1.n} rows with a quantity. {note.left_out}"})]
+    replies[:] = [json.dumps({"summary": "There are {r1.n} rows with a quantity."})]
     ran = wait(c, c.post(f"/workspace/ask/{ask['id']}/run", headers=auth()).json()["job"])["result"]
     assert ran["ok"] and ran["ask"]["query"]["rows"] == [[40]] and ran["ask"]["approved"]
-    assert ran["ask"]["summary"]["by"] == "ai" and ran["ask"]["summary"]["text"].startswith("There are 40 rows")
+    assert ran["ask"]["summary"]["by"] == "ai" and ran["ask"]["summary"]["text"] == "There are 40 rows with a quantity."
+    assert [n["text"] for n in ran["ask"]["summary"]["notes"]] == ["1 of 41 rows in small are left out: rows with no qty."]
     assert c.post("/workspace/ask", json={"question": "  "}, headers=auth()).status_code == 400
     assert c.post("/workspace/ask/nope/run", headers=auth()).status_code == 400
 

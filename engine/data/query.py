@@ -408,8 +408,29 @@ class _JoinLosses(_JoinCheck):
             total, lost = _timed(self.con, sql, self.timeout).fetchone()
         except duckdb.Error:
             return out
-        out.update(lost=int(lost), total=int(total), sql=sql)
+        out.update(lost=int(lost), total=int(total), sql=sql, harmless=bool(lost) and self.cannot_change(scope, mine))
         return out
+
+    def cannot_change(self, scope, mine: str) -> bool:
+        """True when rows of `mine` that find no match cannot change the answer.
+
+        An inner join gives such rows no joined row at all, so they change nothing when the outer SELECT
+        only sums, averages, counts or takes the min or max of the OTHER side's values. Anything else is
+        "not sure": count(*), any value of `mine` inside an aggregate, DISTINCT, HAVING, window functions,
+        a join inside a CTE or subquery, or a list of rows."""
+        sel = scope.expression
+        if sel is not self.tree or sel.args.get("having") is not None or sel.args.get("distinct") is not None:
+            return False
+        if any(True for _ in sel.find_all(exp.Window)):
+            return False
+        aggs = [a for a in sel.find_all(exp.AggFunc) if _own(a, scope)]
+        if not aggs:
+            return False
+        for a in aggs:
+            cols = list(a.find_all(exp.Column))
+            if not cols or any(c.table == mine for c in cols):
+                return False
+        return True
 
 
 def join_losses(con, tree: exp.Expression, schema: dict, timeout: float = JOIN_CHECK_SECONDS) -> list[dict]:
@@ -421,6 +442,132 @@ def join_losses(con, tree: exp.Expression, schema: dict, timeout: float = JOIN_C
     except Exception:  # sqlglot could not work out which table each column comes from
         return [{"side": "a joined table", "other": "the rest of the query", "on": "a join", "lost": None,
                  "total": None}]
+
+
+MAX_GROUPS = 1_000
+
+
+def _bare(cond: exp.Expression) -> str:
+    """A condition written one way, without table names or quotes, to match it across copies of a query."""
+    c = cond.copy()
+    for col in c.find_all(exp.Column):
+        col.set("table", None)
+    for ident in c.find_all(exp.Identifier):
+        ident.set("quoted", False)
+    return c.sql(dialect="duckdb").lower()
+
+
+def bare_condition(cond: str | exp.Expression) -> str | None:
+    if isinstance(cond, exp.Expression):
+        return _bare(cond)
+    try:
+        return _bare(sqlglot.parse_one(cond, read="duckdb"))
+    except sqlglot.errors.SqlglotError:
+        return None
+
+
+def _group_exprs(tree: exp.Select) -> list[exp.Expression]:
+    """GROUP BY 1 / GROUP BY alias -> the expression it means."""
+    sel = tree.selects
+    out = []
+    for g in tree.args["group"].expressions:
+        if isinstance(g, exp.Literal) and g.is_int and 1 <= int(g.this) <= len(sel):
+            g = sel[int(g.this) - 1]
+        elif isinstance(g, exp.Column) and not g.table:
+            g = next((s for s in sel if isinstance(s, exp.Alias) and s.alias == g.name), g)
+        out.append(g.this if isinstance(g, exp.Alias) else g)
+    return out
+
+
+def _group_label(v, unit: str | None) -> str:
+    from engine.data.periods import label
+
+    if v is None:
+        return "(empty)"
+    if isinstance(v, (dt.datetime, dt.date)) and unit:
+        return label(v if isinstance(v, dt.datetime) else dt.datetime(v.year, v.month, v.day), unit)
+    return str(_json(v))
+
+
+def missing_groups(con, tree: exp.Expression, schema: dict, is_filter, timeout: float = JOIN_CHECK_SECONDS) -> dict | None:
+    """Whole groups (a month, a state...) that the grouping table has but the result does not.
+
+    A join, a filter or a condition can remove every row of a group, and the group then vanishes from the
+    result without a trace. This compares the groups of the grouping table on its own (with the question's
+    filters on that table) with the groups the query keeps (before HAVING and LIMIT, which are shown
+    elsewhere), and says for each missing group what removed it:
+      join: none of its rows have a match in the joined tables;
+      filter: the question's own filters leave none of its rows;
+      condition: the conditions that leave rows out remove all of its rows.
+    is_filter(condition) says whether a WHERE condition comes from the question.
+
+    Returns None when nothing can remove a whole group (no join and no condition that leaves rows out),
+    {"checked": True, "missing": [...], "table": ..., "joined": [...]} or {"checked": False, "why": ...}."""
+    if not isinstance(tree, exp.Select) or tree.args.get("group") is None:
+        return None
+    any_join = any(True for _ in tree.find_all(exp.Join))
+    try:
+        qt = qualify(tree.copy(), schema=schema, dialect="duckdb", validate_qualify_columns=True)
+    except Exception:
+        return {"checked": False, "why": "TraceTale could not tell which table each column comes from."} \
+            if any_join else None
+    where = qt.args.get("where")
+    conds = _conjuncts(where.this if where is not None else None)
+    filters = [c for c in conds if is_filter(c)]
+    others = [c for c in conds if not is_filter(c)]
+    if not any_join and not others:
+        return None
+    groups = _group_exprs(qt)
+    aliases = {c.table for g in groups for c in g.find_all(exp.Column)}
+    sources = [s.this for s in [qt.args.get("from_") or qt.args.get("from")] + list(qt.args.get("joins") or [])
+               if s is not None]
+    src = next((t for t in sources if isinstance(t, exp.Table) and t.alias_or_name in aliases), None)
+    ctes = {c.alias_or_name for c in qt.find_all(exp.CTE)}
+    if len(aliases) != 1 or src is None:
+        return {"checked": False, "why": "the grouping does not come from one table."}
+    if src.name in ctes and any_join:
+        return {"checked": False, "why": "the grouping comes from a CTE, not from a table."}
+    alias = src.alias_or_name
+    units = []
+    for g in groups:
+        unit = (g.text("unit") or "").lower() if isinstance(g, (exp.TimestampTrunc, exp.DateTrunc)) else None
+        units.append(unit if unit in ("day", "week", "month", "quarter", "year") else None)
+    w = qt.args.get("with")
+    prefix = (w.sql(dialect="duckdb") + " ") if w is not None else ""
+    gs = ", ".join(f"{g.sql(dialect='duckdb')} AS __g{i}" for i, g in enumerate(groups))
+    own = [c for c in filters if all(col.table == alias for col in c.find_all(exp.Column))]
+    base_sql = (f"{prefix}SELECT {gs}, count(*) AS __n FROM {src.sql(dialect='duckdb')}"
+                + (f" WHERE {exp.and_(*[c.copy() for c in own]).sql(dialect='duckdb')}" if own else "")
+                + f" GROUP BY ALL LIMIT {MAX_GROUPS + 1}")
+
+    def kept(conditions: list[exp.Expression] | None) -> set[tuple]:
+        s = qt.copy()
+        for arg in ("group", "having", "order", "limit", "offset", "qualify", "windows"):
+            s.set(arg, None)
+        s.set("expressions", [exp.alias_(g.copy(), f"__g{i}") for i, g in enumerate(groups)])
+        s.set("distinct", exp.Distinct())
+        s.set("where", exp.Where(this=exp.and_(*[c.copy() for c in conditions])) if conditions else None)
+        rows = _timed(con, s.sql(dialect="duckdb"), timeout).fetchall()
+        return {tuple(_json(v) for v in r) for r in rows}
+
+    try:
+        base = _timed(con, base_sql, timeout).fetchall()
+        if len(base) > MAX_GROUPS:
+            return {"checked": False, "why": f"the grouping has more than {MAX_GROUPS:,} groups."}
+        result = kept(conds)
+        lost = [r for r in base if tuple(_json(v) for v in r[:-1]) not in result]
+        joined = kept(None) if lost else set()
+        filtered = kept(filters) if lost else set()
+    except duckdb.Error:
+        return {"checked": False, "why": "the check query did not run."}
+    missing = []
+    for r in lost:
+        key = tuple(_json(v) for v in r[:-1])
+        reason = "join" if key not in joined else "filter" if key not in filtered else "condition"
+        missing.append({"label": ", ".join(_group_label(v, u) for v, u in zip(r[:-1], units)), "rows": int(r[-1]),
+                        "reason": reason})
+    joined_with = [t.name for t in sources if isinstance(t, exp.Table) and t.alias_or_name != alias]
+    return {"checked": True, "missing": missing, "table": src.name, "joined": joined_with, "sql": base_sql}
 
 
 def view_schema(con, used: list[str]) -> dict:
